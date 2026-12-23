@@ -51,6 +51,9 @@ export default {
       } else if (request.method === "POST" && path === "/community/submit") {
         requireBridge(request, env);
         response = await submitCommunityTable(request, env);
+      } else if (request.method === "POST" && path === "/community/catalogue/submit") {
+        requireBridge(request, env);
+        response = await submitCatalogueContribution(request, env);
       } else if (request.method === "POST" && path === "/community/resolve-release") {
         requireBridge(request, env);
         response = await resolveCommunityRelease(request, env);
@@ -1103,6 +1106,152 @@ async function removeGitHubFile(env, path, sha, message) {
     console.error(JSON.stringify({ event: "modx.github.delete_failed", status: response.status, path }));
     throw new HttpError(502, "GitHub could not remove the table file");
   }
+}
+
+async function submitCatalogueContribution(request, env) {
+  requireGitHubConfiguration(env);
+  const body = await readJson(request);
+  const category = body.category;
+  const gameName = cleanContributionText(body.gameName, 160);
+  const requestedGameId = String(body.gameId || "").trim().toLowerCase();
+  const notes = cleanContributionText(body.notes, 2000);
+  if (!["pc", "emulators", "official_pc_port", "unofficial_pc_port", "nxe", "ps5"].includes(category)) throw new HttpError(400, "Choose a supported ModX category.");
+  if (!gameName) throw new HttpError(400, "Enter the game name.");
+  const gameId = category === "emulators" ? requestedGameId : slugContributionGameId(gameName);
+  if (category === "emulators" && !/^[a-z0-9][a-z0-9._-]{0,79}$/.test(gameId)) throw new HttpError(400, "The emulator game ID is invalid.");
+
+  const contributor = body.contributor && typeof body.contributor === "object" ? body.contributor : {};
+  const login = typeof contributor.login === "string" && /^[A-Za-z0-9-]{1,39}$/.test(contributor.login) ? contributor.login : "unknown";
+  const contribution = {
+    schemaVersion: 1,
+    category,
+    gameId,
+    gameName,
+    submittedBy: { githubId: Number.isSafeInteger(contributor.id) ? contributor.id : null, githubLogin: login },
+    submittedAt: new Date().toISOString(),
+    reviewStatus: "pending",
+    notes,
+  };
+
+  if (category === "pc" || category === "official_pc_port" || category === "unofficial_pc_port") {
+    const services = contributionTextList(body.services, 100, 12);
+    if (category !== "unofficial_pc_port" && !services.length) throw new HttpError(400, "Enter at least one supported PC gaming service.");
+    contribution.services = services;
+    if (category === "unofficial_pc_port") {
+      const unofficialPortSource = cleanContributionText(body.unofficialPortSource, 240);
+      if (!unofficialPortSource) throw new HttpError(400, "Enter the unofficial port project or source.");
+      contribution.unofficialPortSource = unofficialPortSource;
+    }
+  } else if (category === "emulators") {
+    const consolePlatformValues = Array.isArray(body.consolePlatforms) ? body.consolePlatforms : [body.consolePlatform];
+    const consolePlatforms = contributionTextList(consolePlatformValues, 80, 12);
+    const emulators = Array.isArray(body.emulators)
+      ? [...new Set(body.emulators.map((item) => cleanContributionText(item, 80)).filter(Boolean))].slice(0, 8)
+      : [];
+    if (!consolePlatforms.length || !emulators.length) throw new HttpError(400, "Enter at least one console platform and emulator.");
+    contribution.consolePlatforms = consolePlatforms;
+    contribution.consolePlatform = consolePlatforms[0];
+    contribution.emulators = emulators;
+  } else if (category === "nxe") {
+    const targets = contributionTextList(body.nxeTargets, 80, 12);
+    const nxeEmulators = contributionTextList(body.nxeEmulators, 100, 12);
+    if (!targets.length || !nxeEmulators.length) throw new HttpError(400, "Enter at least one Xbox platform and emulator for NXE.");
+    contribution.targets = targets;
+    contribution.nxeTargets = targets;
+    contribution.nxeEmulators = nxeEmulators;
+  } else {
+    const ps5ContentType = body.ps5ContentType;
+    const ps5GameVersion = cleanContributionText(body.ps5GameVersion, 100);
+    if (!["cheats", "mods", "cheats_and_mods"].includes(ps5ContentType)) throw new HttpError(400, "Choose PS5 cheats, mods, or both.");
+    if (!ps5GameVersion) throw new HttpError(400, "Enter the supported PS5 game version or build.");
+    contribution.ps5ContentType = ps5ContentType;
+    contribution.ps5GameVersion = ps5GameVersion;
+  }
+
+  const base = env.GITHUB_BRANCH || "main";
+  const uuid = crypto.randomUUID();
+  const branch = `web-contribution/${category}/${uuid}`;
+  const filePath = `submissions/${category}/${gameId}-${uuid}.json`;
+  const apiRoot = `https://api.github.com/repos/${encodeURIComponent(env.GITHUB_OWNER)}/${encodeURIComponent(env.GITHUB_REPO)}`;
+  const baseRefResponse = await fetch(`${apiRoot}/git/ref/heads/${encodeURIComponent(base)}`, { headers: githubHeaders(env) });
+  const baseRef = await baseRefResponse.json().catch(() => ({}));
+  if (!baseRefResponse.ok || !baseRef.object?.sha) throw new HttpError(502, "GitHub could not read the ModX base branch.");
+
+  const refResponse = await fetch(`${apiRoot}/git/refs`, {
+    method: "POST", headers: githubHeaders(env),
+    body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: baseRef.object.sha }),
+  });
+  if (!refResponse.ok) {
+    const error = await refResponse.json().catch(() => ({}));
+    console.error("GitHub contribution branch creation failed", { status: refResponse.status, message: error.message });
+    throw new HttpError(502, "GitHub could not create a review branch.");
+  }
+
+  const contentsResponse = await fetch(`${apiRoot}/contents/${filePath.split("/").map(encodeURIComponent).join("/")}`, {
+    method: "PUT", headers: githubHeaders(env),
+    body: JSON.stringify({
+      message: `Add ${category} game contribution: ${gameName}`,
+      content: arrayBufferToBase64(new TextEncoder().encode(`${JSON.stringify(contribution, null, 2)}\n`)),
+      branch,
+    }),
+  });
+  if (!contentsResponse.ok) {
+    const error = await contentsResponse.json().catch(() => ({}));
+    await deleteGitHubBranch(apiRoot, branch, env);
+    console.error("GitHub contribution file creation failed", { status: contentsResponse.status, message: error.message });
+    throw new HttpError(502, "GitHub could not save the contribution file.");
+  }
+
+  const pullResponse = await fetch(`${apiRoot}/pulls`, {
+    method: "POST", headers: githubHeaders(env),
+    body: JSON.stringify({
+      title: `Add ${category} game entry: ${gameName}`,
+      head: branch,
+      base,
+      body: [
+        `## ModX ${category} catalogue contribution`,
+        "",
+        `- **Game:** ${gameName}`,
+        `- **Game ID:** \`${gameId}\``,
+        `- **Contributor:** @${login}`,
+        "",
+        "This submission is metadata for review. It does not publish a cheat or modify the live catalogue automatically.",
+        "",
+        `Submitted from Vortex Prime. File: \`${filePath}\``,
+      ].join("\n"),
+    }),
+  });
+  const pull = await pullResponse.json().catch(() => ({}));
+  if (!pullResponse.ok || !pull.html_url) {
+    await deleteGitHubBranch(apiRoot, branch, env);
+    console.error("GitHub contribution pull request failed", { status: pullResponse.status, message: pull.message });
+    throw new HttpError(502, "GitHub could not open the contribution pull request.");
+  }
+  return json({ pullRequestUrl: pull.html_url, pullRequestNumber: pull.number, branch, filePath }, 201);
+}
+
+async function deleteGitHubBranch(apiRoot, branch, env) {
+  const response = await fetch(`${apiRoot}/git/refs/heads/${branch.split("/").map(encodeURIComponent).join("/")}`, {
+    method: "DELETE", headers: githubHeaders(env),
+  });
+  if (!response.ok && response.status !== 404) console.error("GitHub contribution branch cleanup failed", { status: response.status });
+}
+
+function cleanContributionText(value, maxLength) {
+  return typeof value === "string" ? value.trim().slice(0, maxLength) : "";
+}
+
+function slugContributionGameId(value) {
+  const slug = value.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-").replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, "")
+    .slice(0, 80).replace(/[^a-z0-9]+$/g, "");
+  return slug || "game";
+}
+
+function contributionTextList(value, maxLength, limit) {
+  if (!Array.isArray(value)) return [];
+  const items = value.map((item) => cleanContributionText(item, maxLength)).filter(Boolean);
+  return [...new Map(items.map((item) => [item.toLocaleLowerCase(), item])).values()].slice(0, limit);
 }
 
 function requireGitHubConfiguration(env) {
