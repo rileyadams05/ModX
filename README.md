@@ -2,6 +2,10 @@
 
 ModX is a free, community-driven Windows trainer library built with Rust, Tauri 2, React, and TypeScript.
 
+[<img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy me a coffee" width="180">](https://buymeacoffee.com/BUDM4N)
+
+Support is completely optional. If you’d like to leave a tip, you can do that there. You’ll also find links to my socials on the same page.
+
 The desktop app now has two coordinated selection flows:
 
 - A service-agnostic installed-game library. Users create the services they use, choose each service's main library folder once, and ModX discovers immediate child game folders. No launcher names or vendor-specific providers are hard-coded.
