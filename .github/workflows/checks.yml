@@ -28,6 +28,9 @@ jobs:
       - name: Build frontend
         run: npm run build
 
+      - name: Build creator preview
+        run: npm run creator:web
+
       - name: Test desktop and creator CLI
         run: npm test
 

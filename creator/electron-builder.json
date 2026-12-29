@@ -1,0 +1,9 @@
+{
+  "appId": "com.modx.creator",
+  "productName": "Mod X Creator",
+  "compression": "normal",
+  "directories": { "output": "Release/Creator-build" },
+  "files": ["creator/dist/**/*", "creator/main.mjs", "creator/preload.cjs", "cli/modx-cli.mjs", "cli/publish.mjs", "package.json"],
+  "win": { "target": "portable", "artifactName": "ModX-Creator.exe", "icon": "src-tauri/icons/icon.ico" },
+  "asar": true
+}

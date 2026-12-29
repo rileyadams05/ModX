@@ -15,6 +15,7 @@ Usage
   modx overlay FOLDER --title TEXT --accent '#6633cc' --background '#10131c' --text '#ffffff' --row-height 40 [--width 372 --height 490 --anchor top-left --margin 20]
   modx seal FOLDER
   modx validate FOLDER [--draft]
+  modx publish FOLDER --repo OWNER/REPO --tag VERSION
 
 FIELD is name, game, game_version, author, description, cheat_file, mod_file, topic or repository.
 The CLI helps your AI design the controls and overlay. Your AI packages the result; Mod X imports it into Community.`;
@@ -167,6 +168,11 @@ async function main(args) {
     await writeFile(destination(folder),JSON.stringify(m,null,2)+"\n",{flag:"wx"});
     return console.log(destination(folder));
   }
+  if(command==="publish"){
+    const o=options(rest);
+    const {publish}=await import("./publish.mjs");
+    return console.log(await publish(folder,o.repo,o.tag));
+  }
   const m=await load(folder);
   if(command==="show") return console.log(JSON.stringify(m,null,2));
   if(command==="validate") {
@@ -220,4 +226,4 @@ async function main(args) {
 if(import.meta.url===new URL("file://"+process.argv[1]?.replaceAll("\\","/")).href) {
   main(process.argv.slice(2)).catch(e=>{console.error(e.message);process.exitCode=1;});
 }
-export {validate,main};
+export {validate,main,aiPrompt};

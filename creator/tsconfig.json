@@ -1,0 +1,4 @@
+{
+  "extends": "../tsconfig.json",
+  "include": ["renderer.tsx", "../src/vite-env.d.ts", "../src/CheatList.tsx", "../src/Community.tsx", "../src/TrainerOverlay.tsx", "../src/WatchDogs.tsx"]
+}

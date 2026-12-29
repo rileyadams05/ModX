@@ -1,41 +1,13 @@
-# Mod X Creator CLI
+# Mod X Creator
 
-Your AI designs the Community cheat list and overlay. This standalone, dependency-free Node.js CLI gives the AI the Mod X format, then validates what it makes. The player app extracts and imports the archive into Community, then displays its declared layout. The AI works in your creator project or a repository it can access; it does not need Mod X source files.
+`ModX-Creator.exe` is the creator companion for Mod X. It is a Windows executable; creators do not need the Mod X source or Node.js. Build it locally with `npm run creator:exe`. The resulting portable executable is staged in the ignored `Release/` folder.
 
-The `cli/` directory is self-contained and needs Node.js 20 or newer. Creators can copy it without the Mod X app source, or install a distributed copy with `npm install -g ./cli` and run the same commands as `modx`.
+Open or create a creator folder. The app displays Community controls using Mod X's own `CheatList` component and the in-game menu using Mod X's `OverlayPanel` component. Both read the same `modx.json` that the player app imports. The creator app watches that file, so changes made by your AI appear in the preview. Save writes the design file after checking its format. There are no control presets. The AI decides groups, labels, bindings, colors and layout from your instructions.
 
-Start by asking the CLI for an AI prompt. Paste that prompt into the AI you choose, then tell it what game, cheats/mods and visual design you want. For a web AI, use `--web` and give it access to your project through a repository or attachment. The prompt includes the current manifest when available; it does not include a session token.
+**AI connection:** Press **Save AI prompt**. Give your AI `MODX_AI_PROMPT.md` and `modx.json` from the creator folder, then describe the game, cheat/mod behaviour and desired appearance. The prompt contains the format and current design, but no GitHub credentials. Your AI edits `modx.json`, builds a real DLL for cheats, and declares its files. The executable validates and seals the package before publishing.
 
-```text
-node cli/modx-cli.mjs prompt my-pack
-node cli/modx-cli.mjs prompt my-pack --web
-```
+**Overlay preview:** Enter the running game's executable name, such as `Game.exe`. When that process starts, the creator shows the same overlay panel as a floating, always-on-top desktop window. It previews layout and does not execute cheats. Windowed and borderless games can display this floating window; exclusive fullscreen games may cover it. Closing the preview keeps it dismissed until the game exits.
 
-The CLI helps your AI design the Community controls and overlay in `modx.json`. Review and revise the design with `modx validate FOLDER --draft`. When you are happy with it, ask your AI to implement and build the working Windows cheat DLL. The AI then creates a ZIP or RAR containing `modx.json`, that DLL, and any support files, preserving relative paths. The CLI checks the manifest; your AI builds the DLL and creates the archive.
+**GitHub:** Install [GitHub CLI](https://cli.github.com/) on the creator machine. **Sign in with GitHub** starts its browser sign-in flow and displays the one-time code in the creator window. GitHub CLI stores the credential; Mod X Creator does not copy it into the project or AI prompt. Enter an existing `owner/repository` and release tag, then press **Publish release** after the AI has built the files. The executable validates and hashes them, creates a ZIP with `modx.json` and only the declared files, and publishes that ZIP to a GitHub Release in that repository. The editable `.CT` project stays outside the archive. Reopen the same folder later to revise and publish a new tag.
 
-For a cheat release, full validation requires a `.DLL` declared as `cheat_file` or a `files` entry with role `cheat`. Keep the editable `.CT` project outside the release archive. A simple release places `modx.json` and the DLL at the archive root, with optional `README.md` and `LICENSE`. A sealed manifest contains the DLL's SHA-256 checksum.
-
-Import the archive in the game's **Community** section to preview its layout in Mod X. The app extracts the archive, finding a compatible 7-Zip or RAR tool when needed, and imports the package into Community. The app does not design the controls or overlay.
-
-The commands below are optional direct editing tools. They are useful for correcting a manifest without writing JSON by hand; they are not a required design workflow.
-
-```text
-node cli/modx-cli.mjs init my-pack --name "My pack" --game "Example Game" --game-version "1.0" --author "Creator" --description "Offline options"
-node cli/modx-cli.mjs group my-pack "Player"
-node cli/modx-cli.mjs control my-pack "Player" toggle health "Infinite health"
-node cli/modx-cli.mjs control my-pack "Player" apply bonus "Add bonus"
-node cli/modx-cli.mjs overlay my-pack --title "My menu" --accent "#6633cc" --background "#10131c" --text "#ffffff" --row-height 40 --width 420 --height 540 --anchor top-right --margin 24
-node cli/modx-cli.mjs validate my-pack --draft
-# Once the design is approved, build bin/MyTrainer.dll.
-node cli/modx-cli.mjs file my-pack add cheat bin/MyTrainer.dll
-node cli/modx-cli.mjs file my-pack add support config/options.ini
-node cli/modx-cli.mjs seal my-pack
-node cli/modx-cli.mjs validate my-pack
-# Have your AI create a ZIP or RAR with modx.json and the declared assets.
-```
-
-Use `node cli/modx-cli.mjs help` for commands. `set` changes manifest metadata; `show` prints the current manifest. Each control binding is a unique identifier supplied by your compiled project. `toggle`, `apply`, `slider` and `stepper` controls are supported. Numeric controls take `--min`, `--max` and `--step`. The overlay command changes its title, colors and row height. The manifest defines group order and labels in the player app and overlay. These settings are data only; they do not bind arbitrary community binaries to Mod X trainer commands.
-
-`seal` hashes declared files with SHA-256 and rejects files outside the project. Put `modx.json` and every declared file in the release archive, retaining relative paths. The CLI does not create an archive or upload to GitHub. Share the ZIP or RAR yourself. Mod X checks the `mod-x-community` declaration inside the manifest when importing it. The optional overlay dimensions, corner and margin are constrained to remain visible within the game window.
-
-The updated Mod X player app reads this manifest without creator access to its source. Its overlay is a desktop panel. Community packages can customize its listed groups, controls, title, colors, row height, dimensions and corner placement. Native execution of arbitrary community files and arbitrary overlay HTML are not part of this format.
+The `modx` terminal commands remain available as a machine-readable connector for AI agents, including `modx publish FOLDER --repo OWNER/REPO --tag VERSION`. They are optional; the executable is the creator-facing tool.

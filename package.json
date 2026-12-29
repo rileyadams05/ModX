@@ -2,7 +2,9 @@
   "name": "modx",
   "private": true,
   "version": "0.1.0",
+  "description": "Mod X desktop app and standalone creator companion",
   "type": "module",
+  "main": "creator/main.mjs",
   "scripts": {
     "dev": "vite",
     "test": "node --test tests/*.test.mjs",
@@ -10,6 +12,9 @@
     "desktop:local": "tauri build && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/stage-release.ps1",
     "stage:release": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/stage-release.ps1",
     "test:cloudflare": "node cloudflare/release-contract.test.mjs",
+    "creator:dev": "npm run creator:web && electron creator/main.mjs",
+    "creator:web": "tsc --noEmit -p creator/tsconfig.json && vite build --config creator/vite.config.ts",
+    "creator:exe": "npm run creator:web && electron-builder --win portable --config creator/electron-builder.json && powershell -NoProfile -Command \"Copy-Item -LiteralPath 'Release/Creator-build/ModX-Creator.exe' -Destination 'Release/ModX-Creator.exe' -Force\"",
     "preview": "vite preview",
     "tauri": "tauri"
   },
@@ -26,6 +31,8 @@
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",
     "@vitejs/plugin-react": "^4.6.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "typescript": "~5.8.3",
     "vite": "^7.0.4"
   }
