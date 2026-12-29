@@ -8,17 +8,17 @@ export function registerDesignTools(server, actions) {
   }, async () => result(await actions.read()));
 
   server.registerTool("set_design", {
-    description:"Write a complete Mod X Community design manifest to the selected project. The CLI validates the real Mod X manifest and layout rules before saving.",
+    description:"Write a Mod X Community design to the internal working draft. The CLI validates Mod X manifest and layout rules. Export modx.json only when the creator approves the design.",
     inputSchema:{ manifest:z.record(z.string(),z.unknown()) },
   }, async ({ manifest }) => result(await actions.writeDesign(manifest)));
 
   server.registerTool("import_assets", {
-    description:"Copy existing creator-supplied DLL, CT, mod, or support files into this project and declare them in modx.json. This does not execute or inspect their behavior. Describe the appropriate controls with set_design.",
+    description:"Import creator-supplied files or ZIP, RAR, 7z and TAR archives into this working draft. Archives are extracted with relative paths. This does not execute or infer their behavior. Describe the appropriate controls with set_design.",
     inputSchema:{ paths:z.array(z.string().min(1)).min(1).max(32) },
   }, async ({ paths }) => result(await actions.importAssets(paths)));
 
   server.registerTool("inspect_asset", {
-    description:"Read a bounded text preview or binary header of a file declared in modx.json. This never executes the file or infers its cheat behavior.",
+    description:"Read a bounded text preview or binary header of a file in the internal working draft. This never executes the file or infers its cheat behavior.",
     inputSchema:{ path:z.string().min(1) },
   }, async ({ path }) => result(await actions.inspectAsset(path)));
 

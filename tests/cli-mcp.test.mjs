@@ -21,7 +21,8 @@ test("standalone CLI MCP edits a real project over stdio", { timeout: 15000 }, a
     assert.equal(spec.manifest.topic, "mod-x-community");
     const manifest = { name:"Example", game:"Example Game", game_version:"1", author:"Tester", description:"Preview", topic:"mod-x-community", layout:{bindings:["health"],groups:[{label:"Player",controls:[{label:"Infinite health",kind:"toggle",binding:"health"}]}]} };
     assert.equal((await client.callTool({ name:"set_design", arguments:{ manifest } })).isError, undefined);
-    assert.deepEqual(JSON.parse(await readFile(join(folder, "modx.json"), "utf8")), manifest);
+    assert.deepEqual(JSON.parse(await readFile(join(folder, ".creator-draft"), "utf8")), manifest);
+    await assert.rejects(readFile(join(folder, "modx.json"), "utf8"), { code:"ENOENT" });
     const state = toolValue(await client.callTool({ name:"get_design", arguments:{} }));
     assert.equal(state.manifest.layout.groups[0].controls[0].binding, "health");
     assert.equal(toolValue(await client.callTool({ name:"validate_design", arguments:{ draft:true } })).valid, true);
@@ -35,7 +36,7 @@ test("standalone CLI MCP edits a real project over stdio", { timeout: 15000 }, a
     assert.equal(inspected.preview, "example");
     const invalid = await client.callTool({ name:"set_design", arguments:{ manifest:{ ...manifest, topic:"wrong" } } });
     assert.equal(invalid.isError, true);
-    assert.equal(JSON.parse(await readFile(join(folder, "modx.json"), "utf8")).files[0].path, "assets/trainer.CT");
+    assert.equal(JSON.parse(await readFile(join(folder, ".creator-draft"), "utf8")).files[0].path, "assets/trainer.CT");
     await client.callTool({ name:"set_preview_settings", arguments:{ game_executable:"Example.exe" } });
     assert.equal(JSON.parse(await readFile(join(folder, "creator.json"), "utf8")).game_executable, "Example.exe");
   } finally {

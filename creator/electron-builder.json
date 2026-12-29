@@ -3,7 +3,7 @@
   "productName": "Mod X Creator",
   "compression": "normal",
   "directories": { "output": "Release/Creator-build" },
-  "files": ["creator/dist/**/*", "creator/main.mjs", "creator/mcp-server.mjs", "cli/import-assets.mjs", "creator/preload.cjs", "cli/modx-cli.mjs", "package.json"],
+  "files": ["creator/dist/**/*", "creator/main.mjs", "creator/mcp-server.mjs", "cli/import-assets.mjs", "cli/archive-assets.mjs", "creator/preload.cjs", "cli/modx-cli.mjs", "package.json"],
   "win": { "target": "portable", "artifactName": "ModX-Creator.exe", "icon": "src-tauri/icons/icon.ico" },
   "asar": true
 }

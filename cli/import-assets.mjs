@@ -1,14 +1,14 @@
 import { copyFile, lstat, mkdir, open, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, join, resolve, sep } from "node:path";
 import { validate } from "./modx-cli.mjs";
+import { extractArchive, isArchiveFile, safeRelative } from "./archive-assets.mjs";
 
 const safeName = name => /^[^<>:"|?*\\/\x00-\x1f\x7f-\x9f]{1,150}$/.test(name) && !/[. ]$/.test(name) && !/^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\.|$)/i.test(name);
-const roleFor = name => /\.(dll|ct)$/i.test(name) ? "cheat" : "mod";
 
-export async function importAssets(folder, paths) {
+export async function importAssets(folder, paths, options = {}) {
   if (!Array.isArray(paths) || !paths.length || paths.length > 32) throw Error("Choose 1–32 files to import.");
   const root = resolve(folder);
-  const manifestPath = join(root, "modx.json");
+  const manifestPath = join(root, options.manifestName ?? "modx.json");
   const sources = [];
   for (const path of paths) {
     if (typeof path !== "string" || !path || path.length > 4096) throw Error("Invalid source path.");
@@ -18,32 +18,50 @@ export async function importAssets(folder, paths) {
     const info = await stat(source);
     if (!info.isFile()) throw Error(`Only individual files can be imported: ${name}`);
     if (info.size > 1024 * 1024 * 1024) throw Error(`File exceeds 1 GiB: ${name}`);
-    sources.push({ source, name });
+    sources.push({ source, name, relative:name });
   }
+  if (options.extractArchives !== false) {
+    const expand = async (index, collected) => {
+      if (index === sources.length) return importFiles(root, manifestPath, collected);
+      const item = sources[index];
+      if (!(await isArchiveFile(item.source))) return expand(index + 1, [...collected, item]);
+      return extractArchive(item.source, files => expand(index + 1, [...collected, ...files.map(file => ({ ...file, name:basename(file.source) }))]));
+    };
+    return expand(0, []);
+  }
+  return importFiles(root, manifestPath, sources);
+}
+
+async function importFiles(root, manifestPath, sources) {
+  if (sources.length > 512) throw Error("At most 512 extracted files are supported.");
   const manifests = sources.filter(item => item.name.toLowerCase() === "modx.json");
   if (manifests.length > 1) throw Error("Choose only one modx.json.");
-  let manifest = JSON.parse(await readFile(manifestPath, "utf8"));
-  const blank = !manifest.name && !manifest.game && !manifest.author && !manifest.description;
+  let manifest;
+  try { manifest = JSON.parse(await readFile(manifestPath, "utf8")); }
+  catch (error) { if (error.code !== "ENOENT") throw error; manifest = { name:"", game:"", game_version:"", author:"", description:"", topic:"mod-x-community", layout:{ bindings:[], groups:[] } }; }
   if (manifests.length) {
     const data = await readFile(manifests[0].source);
     if (data.length > 65536) throw Error("modx.json exceeds 64 KiB.");
     manifest = JSON.parse(data.toString("utf8"));
     validate(manifest, false);
   }
+  const blank = !manifest.name && !manifest.game && !manifest.author && !manifest.description;
   const entries = [...(manifest.files ?? [])];
   const declared = [...entries, ...[manifest.cheat_file, manifest.mod_file].filter(Boolean).map(path => ({ path }))];
   const imported = [];
   const used = new Set();
   for (const item of sources) {
     if (item.name.toLowerCase() === "modx.json") continue;
-    if (used.has(item.name.toLowerCase())) throw Error(`Two dropped files have the same name: ${item.name}`);
-    used.add(item.name.toLowerCase());
-    let relative = declared.find(entry => basename(entry.path).toLowerCase() === item.name.toLowerCase())?.path;
+    if (!safeRelative(item.relative)) throw Error(`Unsafe asset path: ${item.relative}`);
+    if (used.has(item.relative.toLowerCase())) throw Error(`Two imported files have the same path: ${item.relative}`);
+    used.add(item.relative.toLowerCase());
+    let relative = declared.find(entry => entry.path.toLowerCase() === item.relative.toLowerCase())?.path;
+    relative ??= declared.find(entry => basename(entry.path).toLowerCase() === item.name.toLowerCase())?.path;
     if (!relative) {
-      relative = `assets/${item.name}`;
+      relative = `assets/${item.relative.replaceAll("\\", "/")}`;
       let index = 2;
-      while (entries.some(entry => entry.path.toLowerCase() === relative.toLowerCase())) relative = `assets/${index++}-${item.name}`;
-      entries.push({ role:roleFor(item.name), path:relative });
+      while (entries.some(entry => entry.path.toLowerCase() === relative.toLowerCase())) relative = `assets/${index++}-${item.relative.replaceAll("\\", "/")}`;
+      entries.push({ role:"support", path:relative });
       declared.push({ path:relative });
     }
     const target = resolve(root, relative);
@@ -65,11 +83,11 @@ export async function importAssets(folder, paths) {
   return { imported, manifest };
 }
 
-export async function inspectAsset(folder, relative) {
+export async function inspectAsset(folder, relative, options = {}) {
   const root = await realpath(folder);
-  const manifest = JSON.parse(await readFile(join(root, "modx.json"), "utf8"));
+  const manifest = JSON.parse(await readFile(join(root, options.manifestName ?? "modx.json"), "utf8"));
   const declared = [...(manifest.files ?? []).map(file => file.path), manifest.cheat_file, manifest.mod_file].filter(Boolean);
-  if (typeof relative !== "string" || !declared.includes(relative)) throw Error("Inspect a file declared in modx.json.");
+  if (typeof relative !== "string" || !declared.includes(relative)) throw Error("Inspect a file declared in the current design.");
   const path = await realpath(resolve(root, relative));
   if (!path.toLowerCase().startsWith((root + sep).toLowerCase())) throw Error("Asset escapes Creator workspace.");
   const info = await stat(path);

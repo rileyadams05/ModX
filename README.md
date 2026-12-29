@@ -24,7 +24,7 @@ Drop one or more ZIP or RAR releases in Games. Mod X matches each manifest to an
 
 ## Creator CLI
 
-Creator tools live outside the player app. The standalone [Mod X Creator CLI](cli/README.md) lets your AI import existing cheat or mod files of any format, define the Community controls and overlay in `modx.json`, and revise the live Creator preview. The preview begins empty until files and a design are added. Once you approve the design, your AI packages `modx.json` and the declared files in a ZIP or RAR. The app extracts the package, finding a compatible 7-Zip or RAR tool when needed, and imports it into Community. The AI prepares the files and archive; the app does not design the controls or overlay.
+Creator tools live outside the player app. The standalone [Mod X Creator CLI](cli/README.md) lets your AI import archives or individual cheat and mod files, define Community controls and overlay appearance in an internal draft, and revise the live Creator preview. It does not need a `modx.json` at the start. Once you approve the design, Creator's Save button creates `modx.json`; your AI can then package it with the declared files. The player app imports that release into Community. The AI prepares the files and archive; the app does not design the controls or overlay.
 
 ## Publish a community archive
 

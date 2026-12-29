@@ -2,7 +2,7 @@
   "name": "modx-cli",
   "version": "0.1.0",
   "type": "module",
-  "files": ["modx-cli.mjs", "mcp-server.mjs", "mcp-tools.mjs", "import-assets.mjs", "publish.mjs", "README.md"],
+  "files": ["modx-cli.mjs", "mcp-server.mjs", "mcp-tools.mjs", "import-assets.mjs", "archive-assets.mjs", "publish.mjs", "README.md"],
   "bin": {
     "modx": "./modx-cli.mjs"
   },

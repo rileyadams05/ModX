@@ -4,7 +4,7 @@ import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { registerDesignTools } from "./mcp-tools.mjs";
 import { validate } from "./modx-cli.mjs";
-import { importAssets, inspectAsset } from "./import-assets.mjs";
+import { importAssets, inspectAsset, assetStatus } from "./import-assets.mjs";
 
 const blankSettings = () => ({ game_executable:"", repository:"", tag:"" });
 const validSettings = settings => {
@@ -26,20 +26,32 @@ export async function serveMcp(projectFolder) {
   await mkdir(projectFolder, { recursive:true });
   const folder = await realpath(projectFolder);
   const manifestPath = join(folder,"modx.json");
+  const draftPath = join(folder,".creator-draft");
   const settingsPath = join(folder,"creator.json");
   const server = new McpServer({ name:"modx-cli", version:"1.0.0" });
+  const blankManifest = () => ({ name:"", game:"", game_version:"", author:"", description:"", topic:"mod-x-community", layout:{ bindings:[], groups:[] } });
+  const readDesign = async () => {
+    for (const path of [draftPath,manifestPath]) {
+      try { return JSON.parse(await readFile(path,"utf8")); }
+      catch (error) { if (error.code !== "ENOENT") throw error; }
+    }
+    return blankManifest();
+  };
+  const stageLegacy = async () => {
+    try { await readFile(draftPath); }
+    catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      try { await writeFile(draftPath,await readFile(manifestPath)); }
+      catch (oldError) { if (oldError.code !== "ENOENT") throw oldError; }
+    }
+  };
   const actions = {
     read:async () => {
-      let manifest;
-      try { manifest=JSON.parse(await readFile(manifestPath,"utf8")); }
-      catch (error) {
-        if (error.code === "ENOENT") throw Error("This project has no modx.json yet. Run modx init in the project folder first.");
-        throw error;
-      }
+      const manifest=await readDesign();
       let settings=blankSettings();
       try { settings={ ...settings, ...JSON.parse(await readFile(settingsPath,"utf8")) }; }
       catch (error) { if (error.code !== "ENOENT") throw error; }
-      return { project:folder, manifest, settings };
+      return { project:folder, manifest, assets:await assetStatus(folder,manifest), settings };
     },
     writeDesign:async manifest => {
       validate(manifest,false);
@@ -48,17 +60,14 @@ export async function serveMcp(projectFolder) {
       const temp=join(folder,`.modx.json.tmp-${process.pid}-${Date.now()}`);
       await writeFile(temp,data,{flag:"wx"});
       const { rename } = await import("node:fs/promises");
-      await rename(temp,manifestPath);
-      return { ok:true, file:"modx.json" };
+      await rename(temp,draftPath);
+      return { ok:true, file:".creator-draft" };
     },
     validate:async draft => {
-      const source=await readFile(manifestPath);
-      if (source.length>65536) throw Error("modx.json exceeds 64 KiB.");
-      let manifest;
-      try { manifest=JSON.parse(source.toString("utf8")); }
-      catch (error) { throw Error(`Invalid modx.json syntax. ${error.message}`); }
+      const manifest=await readDesign();
+      if (Buffer.byteLength(JSON.stringify(manifest))>65536) throw Error("Design exceeds 64 KiB.");
       validate(manifest,!draft);
-      return { valid:true, type:draft?"draft":"complete package", file:"modx.json" };
+      return { valid:true, type:draft?"draft":"complete package", file:".creator-draft" };
     },
     writeSettings:async update => {
       let current=blankSettings();
@@ -68,8 +77,8 @@ export async function serveMcp(projectFolder) {
       await writeFile(settingsPath,JSON.stringify(settings,null,2)+"\n");
       return { ok:true, file:"creator.json" };
     },
-    importAssets:paths => importAssets(folder, paths),
-    inspectAsset:path => inspectAsset(folder, path),
+    importAssets:async paths => { await stageLegacy(); return importAssets(folder, paths, { manifestName:".creator-draft" }); },
+    inspectAsset:async path => { await stageLegacy(); return inspectAsset(folder, path, { manifestName:".creator-draft" }); },
   };
   registerDesignTools(server,actions);
   const transport=new StdioServerTransport();

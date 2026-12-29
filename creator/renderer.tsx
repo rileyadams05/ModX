@@ -32,14 +32,16 @@ function Studio(){
   const m=project.manifest;
   const imported=!!(m?.files?.length||m?.cheat_file||m?.mod_file);
   const assetsReady=imported&&project.assets?.missing.length===0;
-  const designed=!!(assetsReady&&m?.name&&m?.game);
+  const active=!!(m?.cheat_file||m?.mod_file||m?.files?.some(file=>file.role==="cheat"||file.role==="mod"));
+  const designed=!!(assetsReady&&active&&m?.name&&m?.game);
   const game=m?.game||"Your game";
   const title=m?.name||"Your AI is designing this package";
   const cheat=!!(m?.cheat_file||m?.files?.some(file=>file.role==="cheat"));
   const mod=!!(m?.mod_file||m?.files?.some(file=>file.role==="mod"));
   const kind=mod?(cheat?"Cheat + mod":"Mod"):"Cheat";
   const packs=m?.layout?[{enabled:true,entry:{manifest:{name:title,layout:m.layout,overlay:m.overlay}}}]:[];
-  const canSave=designed;
+  const assetNames=[...(m?.files?.map(file=>file.path)||[]),m?.cheat_file,m?.mod_file].filter((path):path is string=>!!path);
+  const canSave=!!(designed&&m?.game_version&&m?.author&&m?.description);
   const drop=(event:React.DragEvent)=>{event.preventDefault();const paths=Array.from(event.dataTransfer.files, file=>window.modxCreator.pathForFile(file));if(paths.length)action(()=>window.modxCreator.importFiles(paths));};
   return <div className="auto-shell creator-shell" onDragOver={event=>event.preventDefault()} onDrop={drop}>
     <aside className="auto-sidebar creator-sidebar">
@@ -56,7 +58,7 @@ function Studio(){
       <div className="detail-page creator-detail">
         {designed&&<section className="hero creator-hero"><div className="detail-cover creator-cover"><strong>{game}</strong></div><div className="detail-copy"><span>COMMUNITY DESIGN</span><h1>{game}</h1><p>{m?.game_version?`Version ${m.game_version}`:"Your AI will set the game and version."}</p><div className="compatibility">Preview in Mod X</div></div></section>}
         <div className="game-choices" role="group" aria-label="Preview section"><button aria-pressed={tab==="community"} onClick={()=>setTab("community")}>Community</button><button aria-pressed={tab==="overlay"} onClick={()=>setTab("overlay")}>Game overlay</button></div>
-        {tab==="community"?<section className="topics creator-community"><h2>Community cheats and mods</h2><p>Drop your existing cheat or mod files here, or have your AI import them through the connection.</p><div className="archive-drop creator-drop">Drop DLL, CT, modx.json or other package files here</div>{designed?<article><div><small>{kind} · Game version {m?.game_version||"—"}</small><h2>{title}</h2><span>By {m?.author||"Your creator"}</span></div><strong className="package-on">Enabled</strong><p>{m?.description}</p><small>{[...(m?.files?.map(file=>file.path)||[]),m?.cheat_file,m?.mod_file].filter(Boolean).join(" · ")}</small>{m?.layout?.groups.length?<CheatList layout={m.layout}/>:<div className="creator-empty">Your AI will add controls here based on the files and behavior you describe.</div>}</article>:<div className="creator-empty">{project.assets?.missing.length?`Add the declared files to preview: ${project.assets.missing.join(", ")}`:imported?"Files added. Tell your AI the game and what each control should do.":"No Community package yet. Add your files to start the live preview."}</div>}</section>
+        {tab==="community"?<section className="topics creator-community"><h2>Community cheats and mods</h2><p>Drop your existing cheat or mod files here, or have your AI import them through the connection.</p><div className="archive-drop creator-drop">Drop ZIP, RAR, 7z or individual mod files here</div>{imported&&!designed&&<div className="creator-assets"><strong>{assetNames.length} files ready for your AI</strong><p>{assetNames.join(" · ")}</p></div>}{designed?<article><div><small>{kind} · Game version {m?.game_version||"—"}</small><h2>{title}</h2><span>By {m?.author||"Your creator"}</span></div><strong className="package-on">Enabled</strong><p>{m?.description}</p><small>{assetNames.join(" · ")}</small>{m?.layout?.groups.length?<CheatList layout={m.layout}/>:<div className="creator-empty">Your AI will add controls here based on the files and behavior you describe.</div>}</article>:<div className="creator-empty">{project.assets?.missing.length?`Add the declared files to preview: ${project.assets.missing.join(", ")}`:imported?"Files added. Tell your AI which files are cheats, mods or support files and what each control should do.":"No Community package yet. Add your files to start the live preview."}</div>}</section>
           :<section className="creator-overlay-page"><h2>Game overlay</h2><p>{!exe?"Give the AI your game details. It will set the executable used for preview.":running?"The running game was detected. The floating overlay uses this same Mod X panel.":`Run ${exe} to activate the floating game overlay preview.`}</p>{running&&designed&&m?.layout?<div className="overlay-frame" style={{width:m.overlay?.width||372,height:m.overlay?.height||490}}><OverlayPanel cursor={cursor} shortcut="F8" target={{title:game,executable:exe,game_id:"creator-preview"}} packages={packs} mask={0} ready={false} busy={false} feedback={undefined} pollError="" controller={false} choose={index=>setCursor({...cursor,index})} back={()=>setCursor({group:null,index:0})} close={()=>setRunning(false)}/></div>:<div className="creator-empty-overlay">The in-game preview appears when the AI's configured game is running.</div>}</section>}
       </div>
     </main>
