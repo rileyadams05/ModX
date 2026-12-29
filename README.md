@@ -2,6 +2,10 @@
 
 Mod X is a free, community-driven Windows trainer library built with Rust, Tauri 2, React, and TypeScript.
 
+[<img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy me a coffee" width="180">](https://buymeacoffee.com/BUDM4N)
+
+Support is completely optional. If you’d like to leave a tip, you can do that there. You’ll also find links to my socials on the same page.
+
 The desktop app automatically discovers installed games from Steam, Epic Games, GOG, Ubisoft Connect, Xbox/Microsoft Store, Battle.net, EA app, and Rockstar launcher metadata. It normalizes duplicate store installations into one logical game, matches them against the authoritative Mod X catalogue, caches store artwork, and keeps community-table publishing separate from official support state. A manual executable picker is available only as a fallback.
 
 On startup Mod X scans launcher manifests, registry records, and Windows packages, then immediately applies the validated catalogue cached in `%LOCALAPPDATA%\ModX\modx.db`. A background revision check can replace that cache without rebuilding the application. Unknown games remain visible as unknown; explicit supported, unsupported, no-trainer, store, and build states come only from Mod X manifests.
@@ -81,11 +85,13 @@ See `docs/PRODUCT.md` and `docs/CATALOG.md` for the product and community publis
 
 - `src/` — React desktop interface.
 - `src-tauri/` — Rust and Tauri 2 desktop application.
-- `cloudflare/` — ModX catalogue API, validation, GitHub storage integration, and database migrations. Production secrets are configured outside Git and are never committed.
+- `cloudflare/` — ModX catalogue API, GitHub-link validation, maintenance review, and database migrations. Production secrets are configured outside Git and are never committed.
 - `website/` — public ModX publishing and community-table browser source. Vortex Prime hosts these pages and keeps the private account/session bridge in its own repository.
-- `tables/` — created automatically when valid community `.CT` files are published. The table files live in this repository rather than Vortex Prime website storage.
 - `trainers/` — legacy development notes; official trainer definitions live in the per-game catalogue manifests.
 - `catalogue/` — official per-game manifests, generated bundled catalogue, and catalogue validation tooling.
+- `emulators/` — emulator JSON cheat catalogue format and contributed files.
 - `external/` — ignored, read-only upstream reference clones used during development and never bundled.
 
 Reference repositories used during implementation are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and are not bundled with production builds.
+
+Website-published Cheat Engine tables remain in creator-owned public GitHub Releases. The website catalogue stores metadata and attribution; the desktop Community importer also accepts self-contained ZIP and RAR packages directly.

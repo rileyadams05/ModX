@@ -28,6 +28,9 @@ jobs:
       - name: Build frontend
         run: npm run build
 
+      - name: Test desktop and creator CLI
+        run: npm test
+
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
@@ -36,3 +39,9 @@ jobs:
 
       - name: Check ModX API source
         run: node --check cloudflare/src/index.js
+
+      - name: Test ModX GitHub Release contract
+        run: npm run test:cloudflare
+
+      - name: Test catalogue contributions
+        run: node --test cloudflare/catalogue-contribution.test.mjs

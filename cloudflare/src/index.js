@@ -36,9 +36,11 @@ export default {
       } else if (request.method === "GET" && path === "/games") {
         response = await listGames(url, env);
       } else if (request.method === "GET" && path === "/tables") {
-        response = await findTables(url, env);
+        response = await findCatalogueTables(url, env);
+      } else if (request.method === "GET" && /^\/tables\/[^/]+\/releases\/latest$/.test(path)) {
+        response = await refreshLatestRelease(path.split("/")[2], env);
       } else if (request.method === "GET" && /^\/tables\/[^/]+\/download$/.test(path)) {
-        response = await downloadTable(path.split("/")[2], env);
+        response = json({ error: "ModX does not host table files. Use the listing's GitHub source." }, 410);
       } else if (request.method === "GET" && /^\/emulators\/[a-z0-9._-]+$/.test(path)) {
         response = await findEmulatorCheats(path.split("/")[2], url, env);
       } else if (request.method === "GET" && /^\/emulators\/[^/]+\/download$/.test(path)) {
@@ -47,8 +49,7 @@ export default {
         requireAdmin(request, env);
         response = await createGame(request, env);
       } else if (request.method === "POST" && path === "/admin/tables") {
-        requireAdmin(request, env);
-        response = await uploadTable(request, env);
+        response = json({ error: "Direct .CT uploads are no longer supported." }, 410);
       } else if (request.method === "POST" && path === "/community/submit") {
         requireBridge(request, env);
         response = await submitCommunityTable(request, env);
@@ -58,21 +59,39 @@ export default {
       } else if (request.method === "POST" && path === "/community/catalogue/submit") {
         requireBridge(request, env);
         response = await submitCatalogueContribution(request, env);
+      } else if (request.method === "POST" && path === "/community/resolve-release") {
+        requireBridge(request, env);
+        response = await resolveCommunityRelease(request, env);
+      } else if (request.method === "POST" && path === "/community/reviews") {
+        requireBridge(request, env);
+        response = await createCommunitySubmissionReview(request, env);
+      } else if (request.method === "GET" && /^\/community\/reviews\/[a-f0-9-]{20,80}$/.test(path)) {
+        requireBridge(request, env);
+        response = await getCommunitySubmissionReview(request, path.split("/")[3], env);
       } else if (request.method === "GET" && path === "/community/my-tables") {
         requireBridge(request, env);
-        response = await listUploaderTables(request, env);
+        response = await listUploaderTablesV3(request, env);
+      } else if (request.method === "POST" && /^\/community\/tables\/[^/]+\/refresh$/.test(path)) {
+        requireBridge(request, env);
+        response = await refreshUploaderTable(request, path.split("/")[3], env);
       } else if (request.method === "POST" && /^\/community\/tables\/[^/]+\/report$/.test(path)) {
         requireBridge(request, env);
         response = await reportCommunityTable(request, path.split("/")[3], env);
       } else if (request.method === "POST" && /^\/admin\/tables\/[^/]+\/take-down$/.test(path)) {
         requireAdmin(request, env);
         response = await takeDownTable(request, path.split("/")[3], env);
+      } else if (request.method === "PATCH" && /^\/admin\/tables\/[^/]+\/source-status$/.test(path)) {
+        requireAdmin(request, env);
+        response = await updateSourceStatus(request, path.split("/")[3], env);
       } else if (request.method === "POST" && /^\/admin\/games\/[^/]+\/block$/.test(path)) {
         requireAdmin(request, env);
         response = await blockGame(request, path.split("/")[3], env);
       } else if (request.method === "DELETE" && /^\/admin\/games\/[^/]+\/block$/.test(path)) {
         requireAdmin(request, env);
         response = await unblockGame(path.split("/")[3], env);
+      } else if (request.method === "PUT" && /^\/admin\/games\/[^/]+\/eligibility$/.test(path)) {
+        requireAdmin(request, env);
+        response = await updateGameEligibility(request, path.split("/")[3], env);
       } else if (request.method === "POST" && /^\/admin\/abuse\/[a-f0-9]{64}\/block$/.test(path)) {
         requireAdmin(request, env);
         response = await blockUploader(request, path.split("/")[3], env);
@@ -86,6 +105,9 @@ export default {
       if (status === 500) console.error("Unhandled request error", error);
       return withCors(json({ error: status === 500 ? "Internal server error" : error.message }, status), origin);
     }
+  },
+  async scheduled(_event, env, ctx) {
+    ctx.waitUntil(refreshPublishedReleases(env));
   },
 };
 
@@ -164,190 +186,6 @@ function catalogueHeaders(etag) {
 
 function catalogueJson(value, revision) {
   return new Response(JSON.stringify(value), { status: 200, headers: catalogueHeaders(revision) });
-}
-
-function stripPrefix(pathname) {
-  return pathname.startsWith("/api/modx")
-    ? pathname.slice("/api/modx".length) || "/"
-    : pathname;
-}
-
-async function listUploaderTables(request, env) {
-  const uploaderAbuseKey = cleanAbuseKey(request.headers.get("X-ModX-Uploader-Key"));
-  if (!uploaderAbuseKey) throw new HttpError(401, "Uploader identity is missing");
-
-  const { results } = await env.MODX_DB.prepare(
-    `SELECT tr.id, tr.version, tr.original_filename AS filename, tr.sha256,
-            tr.file_size AS fileSize, tr.notes, tr.contributor_name AS contributorName,
-            tr.status, tr.service_scope AS serviceScope,
-            tr.future_service_support AS futureServiceSupport,
-            tr.maintenance_policy AS maintenancePolicy,
-            tr.download_url AS downloadUrl,
-            tr.community_readme_download_url AS communityReadmeDownloadUrl,
-            tr.created_at AS createdAt, g.id AS gameId, g.title AS gameTitle
-     FROM table_releases tr
-     JOIN games g ON g.id = tr.game_id
-     WHERE tr.uploader_abuse_key = ?1
-     ORDER BY tr.created_at DESC`
-  ).bind(uploaderAbuseKey).all();
-
-  const metadataByRelease = new Map(results.map((table) => [table.id, {
-    supportedPlatforms: [], executables: {}, services: [],
-  }]));
-  for (let offset = 0; offset < results.length; offset += 50) {
-    const releases = results.slice(offset, offset + 50);
-    if (!releases.length) continue;
-    const placeholders = releases.map((_, index) => `?${index + 1}`).join(",");
-    const bindings = releases.map((table) => table.id);
-    const platformRows = await env.MODX_DB.prepare(
-      `SELECT table_release_id AS tableReleaseId, platform_id AS platformId,
-              executable_name AS executableName
-       FROM table_release_platform_executables
-       WHERE table_release_id IN (${placeholders})
-       ORDER BY table_release_id, platform_id`
-    ).bind(...bindings).all();
-    for (const row of platformRows.results) {
-      const metadata = metadataByRelease.get(row.tableReleaseId);
-      if (!metadata) continue;
-      if (!metadata.supportedPlatforms.includes(row.platformId)) metadata.supportedPlatforms.push(row.platformId);
-      metadata.executables[row.platformId] = row.executableName;
-    }
-    const serviceRows = await env.MODX_DB.prepare(
-      `SELECT table_release_id AS tableReleaseId, service_name AS serviceName
-       FROM table_release_services
-       WHERE table_release_id IN (${placeholders})
-       ORDER BY table_release_id, service_name`
-    ).bind(...bindings).all();
-    for (const row of serviceRows.results) {
-      const metadata = metadataByRelease.get(row.tableReleaseId);
-      if (metadata && !metadata.services.includes(row.serviceName)) metadata.services.push(row.serviceName);
-    }
-  }
-
-  return json({
-    tables: results.map((table) => ({
-      ...table,
-      futureServiceSupport: Boolean(table.futureServiceSupport),
-      listedInCommunity: table.maintenancePolicy === "community" && table.status === "published",
-      ...metadataByRelease.get(table.id),
-    })),
-  });
-}
-
-async function listGames(url, env) {
-  const query = cleanText(url.searchParams.get("q"), 120);
-  const statement = query
-    ? env.MODX_DB.prepare(
-        `SELECT g.id, g.title, GROUP_CONCAT(ge.executable_name, '|') AS executables
-         FROM games g LEFT JOIN game_executables ge ON ge.game_id = g.id
-         WHERE g.normalized_title LIKE ?1
-         GROUP BY g.id ORDER BY g.title LIMIT 50`,
-      ).bind(`%${normalize(query)}%`)
-    : env.MODX_DB.prepare(
-        `SELECT g.id, g.title, GROUP_CONCAT(ge.executable_name, '|') AS executables
-         FROM games g LEFT JOIN game_executables ge ON ge.game_id = g.id
-         GROUP BY g.id ORDER BY g.title LIMIT 100`,
-      );
-  const { results } = await statement.all();
-  return json({ games: results.map(mapGame) });
-}
-
-async function findTables(url, env) {
-  const executable = normalizeExecutable(url.searchParams.get("executable"));
-  const platform = cleanText(url.searchParams.get("platform"), 20) || "windows";
-  if (!executable) throw new HttpError(400, "executable is required");
-  if (!PLATFORM_IDS.has(platform)) throw new HttpError(400, "Select a valid platform");
-
-  const projection =
-    `SELECT DISTINCT tr.id, tr.version, tr.original_filename AS filename, tr.sha256,
-            tr.file_size AS fileSize, tr.notes, tr.contributor_name AS contributorName,
-            tr.service_scope AS serviceScope,
-            tr.game_executable_sha256 AS gameExecutableSha256,
-            tr.game_executable_file_size AS gameExecutableFileSize,
-            tr.future_service_support AS futureServiceSupport,
-            tr.maintenance_policy AS maintenancePolicy,
-            tr.community_readme_download_url AS communityReadmeDownloadUrl,
-            tr.created_at AS createdAt, g.id AS gameId, g.title AS gameTitle
-     FROM table_releases tr
-     JOIN games g ON g.id = tr.game_id`;
-  const statement = env.MODX_DB.prepare(
-    `${projection}
-     JOIN table_release_platform_executables trpe ON trpe.table_release_id = tr.id
-     WHERE trpe.normalized_executable = ?1
-       AND trpe.platform_id = ?2
-       AND tr.status = 'published'
-       AND tr.maintenance_policy = 'community'
-       AND NOT EXISTS (SELECT 1 FROM blocked_games bg WHERE bg.game_id = g.id)
-     ORDER BY tr.created_at DESC`,
-  ).bind(executable, platform);
-  const { results } = await statement.all();
-  const metadataByRelease = new Map(results.map((table) => [table.id, { supportedPlatforms: [], executables: {}, services: [] }]));
-  for (let offset = 0; offset < results.length; offset += 50) {
-    const releases = results.slice(offset, offset + 50);
-    const placeholders = releases.map((_, index) => `?${index + 1}`).join(",");
-    const metadata = await env.MODX_DB.prepare(
-      `SELECT table_release_id AS tableReleaseId, platform_id AS platformId, executable_name AS executableName
-       FROM table_release_platform_executables
-       WHERE table_release_id IN (${placeholders})
-       ORDER BY table_release_id, platform_id`,
-    ).bind(...releases.map((table) => table.id)).all();
-    for (const row of metadata.results) {
-      const release = metadataByRelease.get(row.tableReleaseId);
-      if (!release) continue;
-      if (!release.supportedPlatforms.includes(row.platformId)) release.supportedPlatforms.push(row.platformId);
-      if (!(row.platformId in release.executables)) release.executables[row.platformId] = row.executableName;
-    }
-    const serviceMetadata = await env.MODX_DB.prepare(
-      `SELECT table_release_id AS tableReleaseId, service_name AS serviceName
-       FROM table_release_services
-       WHERE table_release_id IN (${placeholders})
-       ORDER BY table_release_id, service_name`,
-    ).bind(...releases.map((table) => table.id)).all();
-    for (const row of serviceMetadata.results) {
-      const release = metadataByRelease.get(row.tableReleaseId);
-      if (release && !release.services.includes(row.serviceName)) release.services.push(row.serviceName);
-    }
-  }
-  return json({
-    tables: results.map((table) => ({
-      ...table,
-      futureServiceSupport: Boolean(table.futureServiceSupport),
-      ...metadataByRelease.get(table.id),
-      status: "Published",
-      usePolicy: "Offline/single-player use only",
-      downloadUrl: `${url.origin}${url.pathname.replace(/\/tables$/, "")}/tables/${encodeURIComponent(table.id)}/download`,
-      reportAction: "Report table",
-      reportUrl: `https://vortex-prime-emu.com/api/modx/tables/${encodeURIComponent(table.id)}/report`,
-      reportReasons: [
-        { id: "online_or_multiplayer_cheating", label: "Online or multiplayer cheating" },
-        { id: "malware_or_unsafe_code", label: "Malware or unsafe code" },
-        { id: "stolen_or_misleading", label: "Stolen or misleading table" },
-        { id: "other", label: "Other" },
-      ],
-    })),
-  });
-}
-
-async function downloadTable(id, env) {
-  const row = await env.MODX_DB.prepare(
-    `SELECT tr.download_url AS downloadUrl, tr.original_filename AS filename
-     FROM table_releases tr
-     WHERE tr.id = ?1 AND tr.status = 'published'
-       AND tr.maintenance_policy = 'community'
-       AND NOT EXISTS (SELECT 1 FROM blocked_games bg WHERE bg.game_id = tr.game_id)`,
-  ).bind(id).first();
-  if (!row) throw new HttpError(404, "Table not found");
-  const source = await fetch(row.downloadUrl, { signal: AbortSignal.timeout(15000) });
-  if (!source.ok || !source.body) throw new HttpError(502, "The table file is temporarily unavailable");
-  return new Response(source.body, {
-    status: 200,
-    headers: {
-      "Content-Type": "application/xml; charset=utf-8",
-      "Content-Disposition": `attachment; filename="${safeFilename(row.filename)}"`,
-      "Cache-Control": "private, no-store",
-      "X-Content-Type-Options": "nosniff",
-    },
-  });
 }
 
 async function findEmulatorCheats(gameId, url, env) {
@@ -555,25 +393,321 @@ function validEmulatorGameId(value) {
     && /^[a-z0-9][a-z0-9._-]*$/.test(value);
 }
 
+function stripPrefix(pathname) {
+  return pathname.startsWith("/api/modx")
+    ? pathname.slice("/api/modx".length) || "/"
+    : pathname;
+}
+
+const V3_TABLE_PROJECTION = `SELECT tr.id, tr.game_id AS gameId, g.title AS gameTitle, tr.version,
+  tr.game_executable_sha256 AS gameFingerprint, tr.contributor_name AS authorName,
+  tr.source_url AS sourceUrl, tr.repository_url AS repositoryUrl, tr.table_path AS tablePath,
+  tr.original_source_url AS originalSourceUrl, tr.source_status AS sourceStatus,
+  tr.maintenance_mode AS maintenanceMode, tr.created_at AS createdAt, tr.updated_at AS updatedAt,
+  tr.original_author_name AS originalAuthorName, tr.github_owner AS githubOwner, tr.github_repo AS githubRepo,
+  tr.release_url AS releaseUrl, tr.release_tag AS releaseTag, tr.github_release_id AS githubReleaseId,
+  tr.release_commit_sha AS releaseCommitSha, tr.release_published_at AS releasePublishedAt,
+  tr.release_checked_at AS releaseCheckedAt, tr.release_asset_id AS releaseAssetId,
+  tr.release_asset_name AS releaseAssetName, tr.release_asset_url AS releaseAssetUrl,
+  tr.release_asset_digest AS releaseAssetDigest,
+  trpe.executable_name AS gameExecutable
+  FROM table_releases tr JOIN games g ON g.id = tr.game_id
+  JOIN table_release_platform_executables trpe ON trpe.table_release_id = tr.id AND trpe.platform_id = 'windows'`;
+
+function v3TableRecord(row) {
+  const releaseUrl = row.releaseUrl || row.sourceUrl;
+  const source = releaseUrl ? { provider: "github", url: releaseUrl, releaseUrl,
+    repositoryUrl: row.repositoryUrl, owner: row.githubOwner, repository: row.githubRepo,
+    tag: row.releaseTag || row.version, version: row.releaseTag || row.version } : null;
+  let originalSource = null;
+  if (row.originalSourceUrl) {
+    try { originalSource = parseGitHubSource({ provider: "github", url: row.originalSourceUrl }); } catch {}
+  }
+  return { id: row.id, gameId: row.gameId, gameTitle: row.gameTitle, gameExecutable: row.gameExecutable,
+    gameFingerprint: row.gameFingerprint, author: { name: row.authorName },
+    originalAuthor: { name: row.originalAuthorName || row.authorName },
+    github: source ? { repositoryUrl: source.repositoryUrl, releaseUrl: source.releaseUrl,
+      owner: source.owner, repository: source.repository, tag: source.tag } : null,
+    version: row.releaseTag || row.version, release: source ? { tag: source.tag,
+      releaseId: row.githubReleaseId, commitSha: row.releaseCommitSha, publishedAt: row.releasePublishedAt,
+      checkedAt: row.releaseCheckedAt, asset: row.releaseAssetId ? { id: row.releaseAssetId,
+        name: row.releaseAssetName, downloadUrl: row.releaseAssetUrl, digest: row.releaseAssetDigest || null } : null } : null,
+    source, originalSource, sourceStatus: row.sourceStatus, maintenanceMode: row.maintenanceMode,
+    createdAt: row.createdAt, updatedAt: row.updatedAt };
+}
+
+async function findCatalogueTables(url, env) {
+  const executable = normalizeExecutable(url.searchParams.get("executable"));
+  if (!executable) throw new HttpError(400, "executable is required");
+  const { results } = await env.MODX_DB.prepare(`${V3_TABLE_PROJECTION}
+    WHERE trpe.normalized_executable = ?1 AND tr.status = 'published'
+      AND NOT EXISTS (SELECT 1 FROM blocked_games bg WHERE bg.game_id = g.id)
+    ORDER BY tr.updated_at DESC`).bind(executable).all();
+  return json({ schemaVersion: 3, tables: results.map(v3TableRecord) });
+}
+
+async function listUploaderTablesV3(request, env) {
+  const key = cleanAbuseKey(request.headers.get("X-ModX-Uploader-Key"));
+  if (!key) throw new HttpError(401, "Uploader identity is missing");
+  const { results } = await env.MODX_DB.prepare(`${V3_TABLE_PROJECTION}
+    WHERE tr.uploader_abuse_key = ?1 ORDER BY tr.created_at DESC`).bind(key).all();
+  return json({ schemaVersion: 3, tables: results.map(v3TableRecord) });
+}
+
+async function refreshUploaderTable(request, id, env) {
+  const key = cleanAbuseKey(request.headers.get("X-ModX-Uploader-Key"));
+  if (!key) throw new HttpError(401, "Uploader identity is missing");
+  const listing = await env.MODX_DB.prepare(
+    "SELECT id FROM table_releases WHERE id=?1 AND uploader_abuse_key=?2 AND status='published'",
+  ).bind(id, key).first();
+  if (!listing) throw new HttpError(404, "Table not found");
+  return refreshLatestRelease(id, env);
+}
+
+async function refreshPublishedReleases(env) {
+  const { results } = await env.MODX_DB.prepare(
+    `SELECT id FROM table_releases
+     WHERE status='published' AND release_url IS NOT NULL
+     ORDER BY COALESCE(release_checked_at, '1970-01-01') ASC LIMIT 50`,
+  ).all();
+  for (const listing of results) {
+    try {
+      await refreshLatestRelease(listing.id, env);
+    } catch (error) {
+      console.warn("Automatic ModX release refresh failed", listing.id, error?.message || error);
+    }
+  }
+}
+
+async function updateSourceStatus(request, id, env) {
+  const body = await request.json().catch(() => null);
+  if (!body || !["available", "unavailable"].includes(body.sourceStatus)) {
+    throw new HttpError(400, "sourceStatus must be available or unavailable");
+  }
+  const result = await env.MODX_DB.prepare(
+    "UPDATE table_releases SET source_status=?1, updated_at=CURRENT_TIMESTAMP WHERE id=?2",
+  ).bind(body.sourceStatus, id).run();
+  if (!result.meta?.changes) throw new HttpError(404, "Table not found");
+  return json({ id, sourceStatus: body.sourceStatus });
+}
+
+async function listUploaderTables(request, env) {
+  const uploaderAbuseKey = cleanAbuseKey(request.headers.get("X-ModX-Uploader-Key"));
+  if (!uploaderAbuseKey) throw new HttpError(401, "Uploader identity is missing");
+
+  const { results } = await env.MODX_DB.prepare(
+    `SELECT tr.id, tr.version, tr.original_filename AS filename, tr.sha256,
+            tr.file_size AS fileSize, tr.notes, tr.contributor_name AS contributorName,
+            tr.status, tr.service_scope AS serviceScope,
+            tr.future_service_support AS futureServiceSupport,
+            tr.maintenance_policy AS maintenancePolicy,
+            tr.download_url AS downloadUrl,
+            tr.community_readme_download_url AS communityReadmeDownloadUrl,
+            tr.created_at AS createdAt, g.id AS gameId, g.title AS gameTitle
+     FROM table_releases tr
+     JOIN games g ON g.id = tr.game_id
+     WHERE tr.uploader_abuse_key = ?1
+     ORDER BY tr.created_at DESC`
+  ).bind(uploaderAbuseKey).all();
+
+  const metadataByRelease = new Map(results.map((table) => [table.id, {
+    supportedPlatforms: [], executables: {}, services: [],
+  }]));
+  for (let offset = 0; offset < results.length; offset += 50) {
+    const releases = results.slice(offset, offset + 50);
+    if (!releases.length) continue;
+    const placeholders = releases.map((_, index) => `?${index + 1}`).join(",");
+    const bindings = releases.map((table) => table.id);
+    const platformRows = await env.MODX_DB.prepare(
+      `SELECT table_release_id AS tableReleaseId, platform_id AS platformId,
+              executable_name AS executableName
+       FROM table_release_platform_executables
+       WHERE table_release_id IN (${placeholders})
+       ORDER BY table_release_id, platform_id`
+    ).bind(...bindings).all();
+    for (const row of platformRows.results) {
+      const metadata = metadataByRelease.get(row.tableReleaseId);
+      if (!metadata) continue;
+      if (!metadata.supportedPlatforms.includes(row.platformId)) metadata.supportedPlatforms.push(row.platformId);
+      metadata.executables[row.platformId] = row.executableName;
+    }
+    const serviceRows = await env.MODX_DB.prepare(
+      `SELECT table_release_id AS tableReleaseId, service_name AS serviceName
+       FROM table_release_services
+       WHERE table_release_id IN (${placeholders})
+       ORDER BY table_release_id, service_name`
+    ).bind(...bindings).all();
+    for (const row of serviceRows.results) {
+      const metadata = metadataByRelease.get(row.tableReleaseId);
+      if (metadata && !metadata.services.includes(row.serviceName)) metadata.services.push(row.serviceName);
+    }
+  }
+
+  return json({
+    tables: results.map((table) => ({
+      ...table,
+      futureServiceSupport: Boolean(table.futureServiceSupport),
+      listedInCommunity: table.maintenancePolicy === "community" && table.status === "published",
+      ...metadataByRelease.get(table.id),
+    })),
+  });
+}
+
+async function listGames(url, env) {
+  const query = cleanText(url.searchParams.get("q"), 120);
+  const statement = query
+    ? env.MODX_DB.prepare(
+        `SELECT g.id, g.title, g.steamgriddb_id AS steamGridDbId, g.artwork_url AS artworkUrl,
+                GROUP_CONCAT(ge.executable_name, '|') AS executables
+         FROM games g LEFT JOIN game_executables ge ON ge.game_id = g.id
+         WHERE g.normalized_title LIKE ?1
+         GROUP BY g.id ORDER BY g.title LIMIT 50`,
+      ).bind(`%${normalize(query)}%`)
+    : env.MODX_DB.prepare(
+        `SELECT g.id, g.title, g.steamgriddb_id AS steamGridDbId, g.artwork_url AS artworkUrl,
+                GROUP_CONCAT(ge.executable_name, '|') AS executables
+         FROM games g LEFT JOIN game_executables ge ON ge.game_id = g.id
+         GROUP BY g.id ORDER BY g.title LIMIT 100`,
+      );
+  const { results } = await statement.all();
+  return json({ games: results.map(mapGame) });
+}
+
+async function findTables(url, env) {
+  const executable = normalizeExecutable(url.searchParams.get("executable"));
+  const steamGridDbId = positiveInteger(url.searchParams.get("steamGridDbId"));
+  const platform = cleanText(url.searchParams.get("platform"), 20) || "windows";
+  if (!executable && !steamGridDbId) throw new HttpError(400, "executable or steamGridDbId is required");
+  if (!PLATFORM_IDS.has(platform)) throw new HttpError(400, "Select a valid platform");
+
+  const projection =
+    `SELECT DISTINCT tr.id, tr.version, tr.original_filename AS filename, tr.sha256,
+            tr.file_size AS fileSize, tr.notes, tr.contributor_name AS contributorName,
+            tr.service_scope AS serviceScope,
+            tr.game_executable_sha256 AS gameExecutableSha256,
+            tr.game_executable_file_size AS gameExecutableFileSize,
+            tr.future_service_support AS futureServiceSupport,
+            tr.maintenance_policy AS maintenancePolicy,
+            tr.community_readme_download_url AS communityReadmeDownloadUrl,
+            tr.created_at AS createdAt, g.id AS gameId, g.title AS gameTitle,
+            g.artwork_url AS artworkUrl
+     FROM table_releases tr
+     JOIN games g ON g.id = tr.game_id`;
+  const statement = executable
+    ? env.MODX_DB.prepare(
+        `${projection}
+         JOIN table_release_platform_executables trpe ON trpe.table_release_id = tr.id
+         WHERE trpe.normalized_executable = ?1
+           AND trpe.platform_id = ?2
+           AND tr.status = 'published'
+           AND tr.maintenance_policy = 'community'
+           AND NOT EXISTS (SELECT 1 FROM blocked_games bg WHERE bg.game_id = g.id)
+         ORDER BY tr.created_at DESC`,
+      ).bind(executable, platform)
+    : env.MODX_DB.prepare(
+        `${projection}
+         WHERE g.steamgriddb_id = ?1
+           AND EXISTS (
+             SELECT 1 FROM table_release_platform_executables trpe
+             WHERE trpe.table_release_id = tr.id AND trpe.platform_id = ?2
+           )
+           AND tr.status = 'published'
+           AND tr.maintenance_policy = 'community'
+           AND NOT EXISTS (SELECT 1 FROM blocked_games bg WHERE bg.game_id = g.id)
+         ORDER BY tr.created_at DESC`,
+      ).bind(steamGridDbId, platform);
+  const { results } = await statement.all();
+  const metadataByRelease = new Map(results.map((table) => [table.id, { supportedPlatforms: [], executables: {}, services: [] }]));
+  for (let offset = 0; offset < results.length; offset += 50) {
+    const releases = results.slice(offset, offset + 50);
+    const placeholders = releases.map((_, index) => `?${index + 1}`).join(",");
+    const metadata = await env.MODX_DB.prepare(
+      `SELECT table_release_id AS tableReleaseId, platform_id AS platformId, executable_name AS executableName
+       FROM table_release_platform_executables
+       WHERE table_release_id IN (${placeholders})
+       ORDER BY table_release_id, platform_id`,
+    ).bind(...releases.map((table) => table.id)).all();
+    for (const row of metadata.results) {
+      const release = metadataByRelease.get(row.tableReleaseId);
+      if (!release) continue;
+      if (!release.supportedPlatforms.includes(row.platformId)) release.supportedPlatforms.push(row.platformId);
+      if (!(row.platformId in release.executables)) release.executables[row.platformId] = row.executableName;
+    }
+    const serviceMetadata = await env.MODX_DB.prepare(
+      `SELECT table_release_id AS tableReleaseId, service_name AS serviceName
+       FROM table_release_services
+       WHERE table_release_id IN (${placeholders})
+       ORDER BY table_release_id, service_name`,
+    ).bind(...releases.map((table) => table.id)).all();
+    for (const row of serviceMetadata.results) {
+      const release = metadataByRelease.get(row.tableReleaseId);
+      if (release && !release.services.includes(row.serviceName)) release.services.push(row.serviceName);
+    }
+  }
+  return json({
+    tables: results.map((table) => ({
+      ...table,
+      futureServiceSupport: Boolean(table.futureServiceSupport),
+      ...metadataByRelease.get(table.id),
+      status: "Published",
+      usePolicy: "Offline/single-player use only",
+      downloadUrl: `${url.origin}${url.pathname.replace(/\/tables$/, "")}/tables/${encodeURIComponent(table.id)}/download`,
+      reportAction: "Report table",
+      reportUrl: `https://vortex-prime-emu.com/api/modx/tables/${encodeURIComponent(table.id)}/report`,
+      reportReasons: [
+        { id: "online_or_multiplayer_cheating", label: "Online or multiplayer cheating" },
+        { id: "malware_or_unsafe_code", label: "Malware or unsafe code" },
+        { id: "stolen_or_misleading", label: "Stolen or misleading table" },
+        { id: "other", label: "Other" },
+      ],
+    })),
+  });
+}
+
+async function downloadTable(id, env) {
+  const row = await env.MODX_DB.prepare(
+    `SELECT tr.download_url AS downloadUrl, tr.original_filename AS filename
+     FROM table_releases tr
+     WHERE tr.id = ?1 AND tr.status = 'published'
+       AND tr.maintenance_policy = 'community'
+       AND NOT EXISTS (SELECT 1 FROM blocked_games bg WHERE bg.game_id = tr.game_id)`,
+  ).bind(id).first();
+  if (!row) throw new HttpError(404, "Table not found");
+  const source = await fetch(row.downloadUrl, { signal: AbortSignal.timeout(15000) });
+  if (!source.ok || !source.body) throw new HttpError(502, "The table file is temporarily unavailable");
+  return new Response(source.body, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/xml; charset=utf-8",
+      "Content-Disposition": `attachment; filename="${safeFilename(row.filename)}"`,
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
 async function createGame(request, env) {
   const body = await readJson(request);
   const title = cleanText(body.title, 160);
   if (!title) throw new HttpError(400, "title is required");
+  const steamGridDbId = Number.isInteger(body.steamGridDbId) ? body.steamGridDbId : null;
+  const artworkUrl = validArtworkUrl(body.artworkUrl);
   const executables = uniqueExecutables(body.executables);
   if (!executables.length) throw new HttpError(400, "At least one game executable is required");
 
   const gameId = crypto.randomUUID();
   const statements = [
     env.MODX_DB.prepare(
-      `INSERT INTO games (id, title, normalized_title) VALUES (?1, ?2, ?3)`,
-    ).bind(gameId, title, normalize(title)),
+      `INSERT INTO games (id, title, normalized_title, steamgriddb_id, artwork_url)
+       VALUES (?1, ?2, ?3, ?4, ?5)`,
+    ).bind(gameId, title, normalize(title), steamGridDbId, artworkUrl),
     ...executables.map((executable) => env.MODX_DB.prepare(
       `INSERT INTO game_executables
        (id, game_id, executable_name, normalized_executable) VALUES (?1, ?2, ?3, ?4)`,
     ).bind(crypto.randomUUID(), gameId, executable, normalizeExecutable(executable))),
   ];
   await env.MODX_DB.batch(statements);
-  return json({ id: gameId, title, executables }, 201);
+  return json({ id: gameId, title, steamGridDbId, artworkUrl, executables }, 201);
 }
 
 async function uploadTable(request, env) {
@@ -581,38 +715,329 @@ async function uploadTable(request, env) {
   return uploadTableForm(form, env, "published");
 }
 
-async function submitCommunityTable(request, env) {
-  const form = await request.formData();
-  if (String(form.get("offlineOnlyConfirmed")).toLowerCase() !== "true") {
-    throw new HttpError(400, "Confirm that this table is for offline or single-player use only.");
-  }
-  const uploaderAbuseKey = cleanAbuseKey(form.get("uploaderAbuseKey"));
+async function createCommunitySubmissionReview(request, env) {
+  const body = await readJson(request);
+  const uploaderAbuseKey = cleanAbuseKey(body.uploaderAbuseKey);
   if (!uploaderAbuseKey) throw new HttpError(400, "Uploader abuse protection is missing.");
+  await assertUploaderMayPublish(uploaderAbuseKey, env);
+  const recent = await env.MODX_DB.prepare(
+    "SELECT COUNT(*) AS count FROM submission_reviews WHERE uploader_abuse_key=?1 AND created_at > datetime('now', '-1 hour')",
+  ).bind(uploaderAbuseKey).first();
+  if (Number(recent?.count || 0) >= 8) throw new HttpError(429, "Too many verification requests. Try again later.");
+
+  const executableName = safeExecutableIdentifier(body.gameExecutable);
+  const fingerprint = String(body.gameFingerprint || "").toLowerCase();
+  if (!executableName || !/^[a-f0-9]{64}$/.test(fingerprint)) throw new HttpError(400, "Game executable metadata is invalid.");
+  const title = titleFromExecutable(executableName);
+  if (!title) throw new HttpError(400, "The game name could not be derived from the executable.");
+  const source = parseGitHubSource(body.source);
+  const verifiedRelease = await verifyGitHubRelease(source, env, body.releaseAssetId, true);
+  const maintenanceMode = parseCommunityMaintenanceMode(body.maintenanceMode);
+  const gameId = await ensureCommunityGame(env, title, executableName);
+  const reviewId = await enqueueSubmissionReview(env, {
+    reviewType: "initial", uploaderAbuseKey, gameId, executableName, fingerprint,
+    gameExecutableSize: Number(body.gameExecutableSize) || null, maintenanceMode, source, verifiedRelease,
+  });
+  return json({ review: await readSubmissionReview(env, reviewId) }, 202);
+}
+
+async function getCommunitySubmissionReview(request, reviewId, env) {
+  const uploaderAbuseKey = cleanAbuseKey(request.headers.get("X-ModX-Uploader-Key"));
+  if (!uploaderAbuseKey) throw new HttpError(401, "Uploader identity is missing");
+  const review = await env.MODX_DB.prepare(
+    "SELECT * FROM submission_reviews WHERE id=?1 AND uploader_abuse_key=?2",
+  ).bind(reviewId, uploaderAbuseKey).first();
+  if (!review) throw new HttpError(404, "Submission review not found");
+  return json({ review: publicReviewRecord(review) });
+}
+
+async function enqueueSubmissionReview(env, input) {
+  const reviewId = crypto.randomUUID();
+  await env.MODX_DB.prepare(`INSERT INTO submission_reviews
+    (id, listing_id, listing_draft_id, review_type, uploader_abuse_key, game_id, game_executable,
+     game_fingerprint, game_executable_size, maintenance_mode, repository_owner, repository_name,
+     repository_url, release_url, release_id, release_tag, release_commit_sha, release_published_at,
+     asset_id, asset_name, asset_url, asset_size)
+    VALUES (?1, ?2, ?1, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+            ?18, ?19, ?20, ?21)`)
+    .bind(reviewId, input.listingId || null, input.reviewType, input.uploaderAbuseKey, input.gameId,
+      input.executableName, input.fingerprint, input.gameExecutableSize, input.maintenanceMode,
+      input.source.owner, input.source.repository, input.source.repositoryUrl, input.verifiedRelease.releaseUrl,
+      input.verifiedRelease.releaseId, input.verifiedRelease.tag, input.verifiedRelease.commitSha,
+      input.verifiedRelease.publishedAt, input.verifiedRelease.asset.id, input.verifiedRelease.asset.name,
+      input.verifiedRelease.asset.downloadUrl, input.verifiedRelease.asset.size).run();
+  await env.SUBMISSION_REVIEW_QUEUE.send({ reviewId });
+  return reviewId;
+}
+
+async function readSubmissionReview(env, reviewId) {
+  const review = await env.MODX_DB.prepare("SELECT * FROM submission_reviews WHERE id=?1").bind(reviewId).first();
+  if (!review) throw new HttpError(404, "Submission review not found");
+  return publicReviewRecord(review);
+}
+
+function publicReviewRecord(review) {
+  return { id: review.id, status: review.status, stage: review.stage, decision: review.decision || null,
+    confidence: review.confidence == null ? null : Number(review.confidence),
+    reasons: parseStoredArray(review.reasons_json), flags: parseStoredArray(review.flags_json),
+    checks: parseStoredArray(review.checks_json), releaseId: review.release_id, releaseTag: review.release_tag,
+    assetId: review.asset_id, assetName: review.asset_name, assetSha256: review.asset_sha256 || null,
+    createdAt: review.created_at, completedAt: review.completed_at || null };
+}
+
+function parseStoredArray(value) {
+  try { const parsed = JSON.parse(value || "[]"); return Array.isArray(parsed) ? parsed : []; } catch { return []; }
+}
+
+function parseCommunityMaintenanceMode(value) {
+  const mode = value === "community" ? "community" : value === "author" ? "author" : null;
+  if (!mode) throw new HttpError(400, "Choose a valid maintenance mode.");
+  return mode;
+}
+
+async function assertUploaderMayPublish(uploaderAbuseKey, env) {
   const blockedUploader = await env.MODX_DB.prepare(
     "SELECT 1 AS blocked FROM abuse_blocks WHERE uploader_abuse_key = ?1",
   ).bind(uploaderAbuseKey).first();
   if (blockedUploader) throw new HttpError(403, "This account cannot publish community tables.");
-  const executableMetadata = parseGameExecutableMetadata(form, true);
-  const title = titleFromExecutable(executableMetadata.name);
+}
+
+async function requireApprovedSubmissionReview(env, reviewId, expected) {
+  if (!/^[a-f0-9-]{20,80}$/i.test(String(reviewId || ""))) throw new HttpError(400, "Complete Mod X Submission Verification before publishing.");
+  const review = await env.MODX_DB.prepare("SELECT * FROM submission_reviews WHERE id=?1").bind(reviewId).first();
+  if (!review || review.status !== "completed" || review.decision !== "pass" || review.consumed_at
+      || review.review_type !== "initial" || review.uploader_abuse_key !== expected.uploaderAbuseKey
+      || review.game_id !== expected.gameId || review.game_executable !== expected.executableName
+      || review.game_fingerprint !== expected.fingerprint || review.maintenance_mode !== expected.maintenanceMode
+      || review.repository_owner !== expected.source.owner || review.repository_name !== expected.source.repository
+      || review.release_id !== expected.verifiedRelease.releaseId || review.release_tag !== expected.verifiedRelease.tag
+      || review.asset_id !== expected.verifiedRelease.asset.id || !/^[a-f0-9]{64}$/.test(String(review.asset_sha256 || ""))) {
+    throw new HttpError(409, "This submission does not have a current PASS verification for the selected game and Release.");
+  }
+  return review;
+}
+
+async function submitCommunityTable(request, env) {
+  if (!String(request.headers.get("content-type") || "").toLowerCase().startsWith("application/json")) {
+    throw new HttpError(415, "Community submissions must use JSON; file uploads are not accepted.");
+  }
+  const body = await request.json().catch(() => null);
+  if (!body || body.offlineOnlyConfirmed !== true) {
+    throw new HttpError(400, "Confirm that this table is for offline or single-player use only.");
+  }
+  const uploaderAbuseKey = cleanAbuseKey(body.uploaderAbuseKey);
+  if (!uploaderAbuseKey) throw new HttpError(400, "Uploader abuse protection is missing.");
+  await assertUploaderMayPublish(uploaderAbuseKey, env);
+  const executableName = safeExecutableIdentifier(body.gameExecutable);
+  const fingerprint = String(body.gameFingerprint || "").toLowerCase();
+  if (!executableName || !/^[a-f0-9]{64}$/.test(fingerprint)) throw new HttpError(400, "Game executable metadata is invalid.");
+  const title = titleFromExecutable(executableName);
   if (!title) throw new HttpError(400, "The game name could not be derived from the executable.");
-  const serviceMetadata = parseServiceMetadata(form, true);
-  const updatePolicy = parseUpdatePolicy(form, serviceMetadata.scope, true);
-  const gameId = await ensureCommunityGame(env, title, executableMetadata.name);
-  form.set("gameId", gameId);
-  form.set("supportedPlatforms", JSON.stringify(serviceMetadata.platforms));
-  form.set("executables", JSON.stringify(Object.fromEntries(
-    serviceMetadata.platforms.map((platform) => [platform, executableMetadata.name]),
-  )));
-  form.set("serviceScope", serviceMetadata.scope);
-  form.set("services", JSON.stringify(serviceMetadata.services));
-  form.set("futureServiceSupport", String(updatePolicy.futureServiceSupport));
-  form.set("maintenancePolicy", updatePolicy.maintenancePolicy);
-  form.delete("gameTitle");
-  form.delete("executable");
-  form.delete("executableIds");
-  form.delete("version");
-  form.delete("notes");
-  return uploadTableForm(form, env, "published");
+  const source = parseGitHubSource(body.source);
+  const verifiedRelease = await verifyGitHubRelease(source, env, body.releaseAssetId, true);
+  const maintenanceMode = parseCommunityMaintenanceMode(body.maintenanceMode);
+  const authorName = cleanText(body.author?.name || body.originalAuthorName, 100) || "Community";
+  const gameId = await ensureCommunityGame(env, title, executableName);
+  const approvedReview = await requireApprovedSubmissionReview(env, body.reviewId, {
+    uploaderAbuseKey, gameId, executableName, fingerprint, maintenanceMode, source, verifiedRelease,
+  });
+  const releaseId = crypto.randomUUID();
+  await env.MODX_DB.batch([
+    env.MODX_DB.prepare(
+      `INSERT INTO table_releases
+       (id, game_id, version, object_key, original_filename, sha256, file_size, contributor_name,
+        status, github_owner, github_repo, github_branch, github_path, download_url,
+        offline_only_confirmed, uploader_abuse_key, scan_status, scan_result_json,
+        game_executable_sha256, game_executable_file_size, maintenance_policy,
+        source_url, repository_url, table_path, original_source_url, source_status,
+        maintenance_mode, original_author_name, current_maintainer_name, current_maintainer_abuse_key,
+        release_url, release_tag, github_release_id, release_commit_sha, release_published_at,
+        release_checked_at, release_asset_id, release_asset_name, release_asset_url, release_asset_digest)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'published', ?9, ?10, NULL, NULL, ?11,
+               1, ?12, 'passed', ?26, ?13, ?14, ?15,
+               ?16, ?17, NULL, ?16, 'available', ?18, ?8, ?8, ?12,
+               ?16, ?3, ?19, ?20, ?21, ?22, ?23, ?5, ?24, ?25)`,
+    ).bind(releaseId, gameId, verifiedRelease.tag, `github-release:${verifiedRelease.releaseUrl}`,
+      verifiedRelease.asset.name, approvedReview.asset_sha256, verifiedRelease.asset.size,
+      authorName, source.owner, source.repository, verifiedRelease.asset.downloadUrl, uploaderAbuseKey,
+      fingerprint, Number(body.gameExecutableSize) || null,
+      maintenanceMode === "community" ? "community" : "uploader", verifiedRelease.releaseUrl,
+      source.repositoryUrl, maintenanceMode,
+      verifiedRelease.releaseId, verifiedRelease.commitSha, verifiedRelease.publishedAt,
+      verifiedRelease.checkedAt, verifiedRelease.asset.id, verifiedRelease.asset.downloadUrl,
+      approvedReview.asset_sha256, JSON.stringify({ catalogueOnly: true, source: "github-release",
+        reviewId: approvedReview.id, decision: "pass", confidence: approvedReview.confidence, versionSpecific: true })),
+    env.MODX_DB.prepare(
+      `INSERT INTO table_release_platform_executables
+       (table_release_id, platform_id, executable_name, normalized_executable)
+       VALUES (?1, 'windows', ?2, ?3)`,
+    ).bind(releaseId, executableName, normalizeExecutable(executableName)),
+    env.MODX_DB.prepare(
+      "UPDATE submission_reviews SET listing_id=?1, consumed_at=CURRENT_TIMESTAMP WHERE id=?2 AND consumed_at IS NULL",
+    ).bind(releaseId, approvedReview.id),
+  ]);
+  return json({ id: releaseId, gameId, gameExecutable: executableName, gameFingerprint: fingerprint,
+    author: { name: authorName }, originalAuthor: { name: authorName },
+    github: { repositoryUrl: source.repositoryUrl, releaseUrl: verifiedRelease.releaseUrl,
+      owner: source.owner, repository: source.repository, tag: verifiedRelease.tag },
+    version: verifiedRelease.tag, release: releaseResponse(verifiedRelease),
+    source: { ...source, url: verifiedRelease.releaseUrl, releaseUrl: verifiedRelease.releaseUrl,
+      tag: verifiedRelease.tag, version: verifiedRelease.tag }, originalSource: source,
+    sourceStatus: "available", maintenanceMode,
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }, 201);
+}
+
+function parseGitHubSource(value) {
+  if (!value || value.provider !== "github") throw new HttpError(400, "A GitHub Release URL is required.");
+  let url;
+  try { url = new URL(String(value.releaseUrl || value.url || "")); } catch { throw new HttpError(400, "The GitHub Release URL is invalid."); }
+  if (url.protocol !== "https:" || url.hostname !== "github.com" || url.username || url.password || url.port || url.search || url.hash) {
+    throw new HttpError(400, "The release must be an https://github.com link.");
+  }
+  const parts = url.pathname.split("/").filter(Boolean).map((part) => {
+    try { return decodeURIComponent(part); } catch { throw new HttpError(400, "The GitHub Release URL contains invalid characters."); }
+  });
+  if (parts.length < 5 || parts[2] !== "releases" || parts[3] !== "tag") {
+    throw new HttpError(400, "Use the full GitHub Release URL in /OWNER/REPOSITORY/releases/tag/VERSION format.");
+  }
+  const owner = cleanText(parts[0], 39), repository = cleanText(parts[1].replace(/\.git$/i, ""), 100);
+  const tag = cleanText(parts.slice(4).join("/"), 200);
+  if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(owner) || /--/.test(owner)
+      || !repository || !/^[A-Za-z0-9._-]+$/.test(repository) || repository === "." || repository === ".."
+      || !tag || /[\u0000-\u001f\u007f]/.test(tag)) throw new HttpError(400, "The GitHub Release URL is invalid.");
+  const repositoryUrl = `https://github.com/${owner}/${repository}`;
+  const encodedTag = tag.split("/").map(encodeURIComponent).join("/");
+  const releaseUrl = `${repositoryUrl}/releases/tag/${encodedTag}`;
+  return { provider: "github", url: releaseUrl, releaseUrl, repositoryUrl, owner, repository,
+    tag, version: tag };
+}
+
+async function resolveCommunityRelease(request, env) {
+  const body = await readJson(request);
+  const source = parseGitHubSource(body?.source);
+  const verified = await verifyGitHubRelease(source, env, body?.releaseAssetId, false);
+  return json({ source, version: verified.tag, release: releaseResponse(verified),
+    trainerAssets: verified.trainerAssets, assetSelectionRequired: !verified.asset });
+}
+
+async function refreshLatestRelease(id, env) {
+  const current = await env.MODX_DB.prepare(
+    `SELECT id, game_id AS gameId, github_owner AS owner, github_repo AS repository,
+            repository_url AS repositoryUrl, release_tag AS releaseTag, release_asset_id AS assetId,
+            release_asset_digest AS assetDigest,
+            release_asset_name AS assetName, uploader_abuse_key AS uploaderAbuseKey,
+            game_executable_sha256 AS gameFingerprint, game_executable_file_size AS gameExecutableSize,
+            maintenance_mode AS maintenanceMode,
+            (SELECT executable_name FROM table_release_platform_executables
+             WHERE table_release_id=table_releases.id AND platform_id='windows' LIMIT 1) AS executableName
+     FROM table_releases WHERE id=?1 AND status='published'`,
+  ).bind(id).first();
+  if (!current) throw new HttpError(404, "Table not found");
+  const latest = await verifyLatestGitHubRelease(current.owner, current.repository, current.assetName, env);
+  if (!latest.asset) {
+    return json({ id, updateAvailable: current.releaseTag !== latest.tag, assetSelectionRequired: true,
+      version: latest.tag, release: releaseResponse(latest), trainerAssets: latest.trainerAssets }, 409);
+  }
+  const latestDigest = latest.assetDigest || latest.asset.digest?.replace(/^sha256:/i, "") || null;
+  if (current.releaseTag === latest.tag && current.assetId === latest.asset.id
+      && (!latestDigest || current.assetDigest === latestDigest)) {
+    await env.MODX_DB.prepare("UPDATE table_releases SET release_checked_at=?1 WHERE id=?2").bind(latest.checkedAt, id).run();
+    return json({ id, updateAvailable: false, version: latest.tag, release: releaseResponse(latest) });
+  }
+  const existing = await env.MODX_DB.prepare(`SELECT * FROM submission_reviews
+    WHERE listing_id=?1 AND review_type='release_update' AND release_id=?2 AND asset_id=?3
+    ORDER BY created_at DESC LIMIT 1`).bind(id, latest.releaseId, latest.asset.id).first();
+  if (existing) return json({ id, updateAvailable: true, verificationRequired: true,
+    review: publicReviewRecord(existing), version: latest.tag, release: releaseResponse(latest) }, 202);
+  const source = { provider: "github", owner: current.owner, repository: current.repository,
+    repositoryUrl: current.repositoryUrl || `https://github.com/${current.owner}/${current.repository}`,
+    releaseUrl: latest.releaseUrl, tag: latest.tag };
+  const reviewId = await enqueueSubmissionReview(env, {
+    listingId: id, reviewType: "release_update", uploaderAbuseKey: current.uploaderAbuseKey || `system:${id}`,
+    gameId: current.gameId, executableName: current.executableName, fingerprint: current.gameFingerprint,
+    gameExecutableSize: current.gameExecutableSize, maintenanceMode: current.maintenanceMode,
+    source, verifiedRelease: latest,
+  });
+  return json({ id, updateAvailable: true, verificationRequired: true,
+    review: await readSubmissionReview(env, reviewId), version: latest.tag, release: releaseResponse(latest) }, 202);
+}
+
+function releaseResponse(verified) {
+  return { tag: verified.tag, releaseId: verified.releaseId, commitSha: verified.commitSha,
+    publishedAt: verified.publishedAt, checkedAt: verified.checkedAt, asset: verified.asset || null };
+}
+
+async function verifyGitHubRelease(source, env, requestedAssetId, requireAsset) {
+  await verifyPublicGitHubRepository(source.owner, source.repository, env);
+  const release = await githubApiJson(
+    `https://api.github.com/repos/${encodeURIComponent(source.owner)}/${encodeURIComponent(source.repository)}/releases/tags/${encodeURIComponent(source.tag)}`, env,
+  );
+  return normalizeVerifiedRelease(source, release, requestedAssetId, null, requireAsset, env);
+}
+
+async function verifyLatestGitHubRelease(owner, repository, preferredAssetName, env) {
+  await verifyPublicGitHubRepository(owner, repository, env);
+  const source = { owner, repository, repositoryUrl: `https://github.com/${owner}/${repository}` };
+  const release = await githubApiJson(
+    `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}/releases/latest`, env,
+  );
+  source.tag = cleanText(release.tag_name, 200);
+  source.releaseUrl = `${source.repositoryUrl}/releases/tag/${source.tag.split("/").map(encodeURIComponent).join("/")}`;
+  return normalizeVerifiedRelease(source, release, null, preferredAssetName, false, env);
+}
+
+async function verifyPublicGitHubRepository(owner, repository, env) {
+  const metadata = await githubApiJson(
+    `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}`, env,
+  );
+  if (metadata.private || metadata.visibility && metadata.visibility !== "public") {
+    throw new HttpError(400, "The GitHub repository must be public.");
+  }
+}
+
+async function normalizeVerifiedRelease(source, release, requestedAssetId, preferredAssetName, requireAsset, env) {
+  if (!release || release.draft || !release.published_at || cleanText(release.tag_name, 200) !== source.tag) {
+    throw new HttpError(400, "The URL must point to a published GitHub Release.");
+  }
+  const trainerAssets = (Array.isArray(release.assets) ? release.assets : [])
+    .filter((asset) => asset?.state === "uploaded" && String(asset.name || "").toLowerCase().endsWith(".modxtrainer"))
+    .map((asset) => ({ id: String(asset.id), name: cleanText(asset.name, 180),
+      downloadUrl: String(asset.browser_download_url || ""), size: Number(asset.size) || 0,
+      digest: cleanText(asset.digest, 160) || null }));
+  const asset = selectTrainerAsset(trainerAssets, requestedAssetId, preferredAssetName);
+  if (requestedAssetId && !asset) throw new HttpError(400, "Select a valid .modxtrainer asset from this GitHub Release.");
+  if (!trainerAssets.length) throw new HttpError(400, "The GitHub Release must contain a finished .modxtrainer build.");
+  if (requireAsset && !asset) throw new HttpError(400, "This release contains multiple .modxtrainer assets. Select the intended finished trainer.");
+  const commit = await githubApiJson(
+    `https://api.github.com/repos/${encodeURIComponent(source.owner)}/${encodeURIComponent(source.repository)}/commits/${encodeURIComponent(source.tag)}`, env,
+  );
+  const commitSha = cleanText(commit.sha, 64).toLowerCase();
+  if (!/^[a-f0-9]{40,64}$/.test(commitSha)) throw new HttpError(502, "GitHub did not return the Release commit.");
+  const releaseUrl = `${source.repositoryUrl}/releases/tag/${source.tag.split("/").map(encodeURIComponent).join("/")}`;
+  return { releaseUrl, repositoryUrl: source.repositoryUrl, tag: source.tag,
+    releaseId: String(release.id), commitSha,
+    publishedAt: release.published_at, checkedAt: new Date().toISOString(), trainerAssets, asset,
+    assetDigest: asset?.digest?.replace(/^sha256:/i, "") || null };
+}
+
+function selectTrainerAsset(trainerAssets, requestedAssetId, preferredAssetName) {
+  let asset = requestedAssetId ? trainerAssets.find((item) => item.id === String(requestedAssetId)) : null;
+  if (!asset && preferredAssetName) {
+    const normalizedPreferredName = String(preferredAssetName).toLowerCase();
+    asset = trainerAssets.find((item) => item.name.toLowerCase() === normalizedPreferredName) || null;
+  }
+  if (!asset && trainerAssets.length === 1) asset = trainerAssets[0];
+  return asset || null;
+}
+
+async function githubApiJson(url, env) {
+  const headers = { Accept: "application/vnd.github+json", "User-Agent": "ModX-Catalogue",
+    "X-GitHub-Api-Version": "2026-03-10" };
+  if (env.GITHUB_TOKEN) headers.Authorization = `Bearer ${env.GITHUB_TOKEN}`;
+  const response = await fetch(url, { headers, signal: AbortSignal.timeout(10000) });
+  if (response.status === 404) throw new HttpError(400, "The public GitHub repository or Release could not be found.");
+  if (!response.ok) throw new HttpError(502, "GitHub could not verify this Release. Try again later.");
+  return await response.json();
 }
 
 async function ensureCommunityGame(env, title, executableName) {
@@ -635,7 +1060,8 @@ async function ensureCommunityGame(env, title, executableName) {
   const statements = [];
   if (!game) {
     statements.push(env.MODX_DB.prepare(
-      `INSERT INTO games (id, title, normalized_title) VALUES (?1, ?2, ?3)`,
+      `INSERT INTO games (id, title, normalized_title, steamgriddb_id, artwork_url)
+       VALUES (?1, ?2, ?3, NULL, NULL)`,
     ).bind(gameId, title, normalizedTitle));
   } else {
     statements.push(env.MODX_DB.prepare(
@@ -817,6 +1243,29 @@ async function createGitHubFile(env, { path, bytes, message }) {
   return { sha, downloadUrl };
 }
 
+async function deleteGitHubFile(env, path, sha, message) {
+  const response = await fetch(githubContentsUrl(env, path), {
+    method: "DELETE",
+    headers: githubHeaders(env),
+    body: JSON.stringify({ message, sha, branch: env.GITHUB_BRANCH || "main" }),
+  });
+  if (!response.ok) console.error("GitHub rollback failed", { path, status: response.status });
+}
+
+async function removeGitHubFile(env, path, sha, message) {
+  requireGitHubConfiguration(env);
+  const response = await fetch(githubContentsUrl(env, path), {
+    method: "DELETE",
+    headers: githubHeaders(env),
+    body: JSON.stringify({ message, sha, branch: env.GITHUB_BRANCH || "main" }),
+  });
+  if (response.status === 404) return;
+  if (!response.ok) {
+    console.error(JSON.stringify({ event: "modx.github.delete_failed", status: response.status, path }));
+    throw new HttpError(502, "GitHub could not remove the table file");
+  }
+}
+
 async function submitCatalogueContribution(request, env) {
   requireGitHubConfiguration(env);
   const body = await readJson(request);
@@ -961,34 +1410,6 @@ function contributionTextList(value, maxLength, limit) {
   if (!Array.isArray(value)) return [];
   const items = value.map((item) => cleanContributionText(item, maxLength)).filter(Boolean);
   return [...new Map(items.map((item) => [item.toLocaleLowerCase(), item])).values()].slice(0, limit);
-}
-
-function contributionChoices(value, allowed, limit) {
-  if (!Array.isArray(value)) return [];
-  return [...new Set(value.filter((item) => typeof item === "string" && allowed.has(item)))].slice(0, limit);
-}
-
-async function deleteGitHubFile(env, path, sha, message) {
-  const response = await fetch(githubContentsUrl(env, path), {
-    method: "DELETE",
-    headers: githubHeaders(env),
-    body: JSON.stringify({ message, sha, branch: env.GITHUB_BRANCH || "main" }),
-  });
-  if (!response.ok) console.error("GitHub rollback failed", { path, status: response.status });
-}
-
-async function removeGitHubFile(env, path, sha, message) {
-  requireGitHubConfiguration(env);
-  const response = await fetch(githubContentsUrl(env, path), {
-    method: "DELETE",
-    headers: githubHeaders(env),
-    body: JSON.stringify({ message, sha, branch: env.GITHUB_BRANCH || "main" }),
-  });
-  if (response.status === 404) return;
-  if (!response.ok) {
-    console.error(JSON.stringify({ event: "modx.github.delete_failed", status: response.status, path }));
-    throw new HttpError(502, "GitHub could not remove the table file");
-  }
 }
 
 function requireGitHubConfiguration(env) {
@@ -1141,6 +1562,23 @@ async function unblockGame(gameId, env) {
   const result = await env.MODX_DB.prepare("DELETE FROM blocked_games WHERE game_id = ?1").bind(gameId).run();
   if (!result.meta.changes) throw new HttpError(404, "Blocked game not found");
   return json({ gameId, blocked: false });
+}
+
+async function updateGameEligibility(request, gameId, env) {
+  const body = await readJson(request);
+  const allowed = new Set(["eligible", "online_only", "server_sided", "unsuitable", "review"]);
+  const status = String(body.status || "").trim().toLowerCase();
+  if (!allowed.has(status)) throw new HttpError(400, "Choose a valid game eligibility state.");
+  const game = await env.MODX_DB.prepare("SELECT id FROM games WHERE id=?1").bind(gameId).first();
+  if (!game) throw new HttpError(404, "Game not found");
+  const reason = cleanText(body.reason, 500) || null;
+  const reviewedBy = cleanText(body.reviewedBy, 100) || "admin";
+  await env.MODX_DB.prepare(`INSERT INTO game_eligibility (game_id, status, reason, reviewed_by)
+    VALUES (?1, ?2, ?3, ?4)
+    ON CONFLICT(game_id) DO UPDATE SET status=excluded.status, reason=excluded.reason,
+      reviewed_by=excluded.reviewed_by, updated_at=CURRENT_TIMESTAMP`)
+    .bind(gameId, status, reason, reviewedBy).run();
+  return json({ gameId, status, reason });
 }
 
 async function blockUploader(request, uploaderAbuseKey, env) {
@@ -1387,6 +1825,15 @@ function parseIdList(value) {
   return [...new Set(value.split(",").map((item) => item.trim()).filter(Boolean))].slice(0, 20);
 }
 
+function validArtworkUrl(value) {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:") throw new Error();
+    return url.toString().slice(0, 1000);
+  } catch { throw new HttpError(400, "artworkUrl must be a valid HTTPS URL"); }
+}
+
 function safeFilename(value) {
   return String(value || "table.ct").replace(/[\r\n"\\/]/g, "_").slice(0, 180);
 }
@@ -1441,3 +1888,5 @@ class HttpError extends Error {
     this.status = status;
   }
 }
+
+export { parseGitHubSource, selectTrainerAsset, verifyGitHubRelease };

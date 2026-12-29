@@ -4,6 +4,8 @@ CREATE TABLE games (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,
   normalized_title TEXT NOT NULL,
+  steamgriddb_id INTEGER UNIQUE,
+  artwork_url TEXT,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
