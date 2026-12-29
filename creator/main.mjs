@@ -5,7 +5,10 @@ import { join, resolve, dirname } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { validate, aiPrompt } from "../cli/modx-cli.mjs";
+import { createServer } from "node:http";
+import { randomBytes } from "node:crypto";
+import { validate } from "../cli/modx-cli.mjs";
+import { handleMcpRequest } from "./mcp-server.mjs";
 
 const exec = promisify(execFile);
 const here = dirname(fileURLToPath(import.meta.url));
@@ -15,11 +18,15 @@ let watcher;
 let window;
 let floating;
 let dismissed = false;
+let bridge;
+const bridgeToken = randomBytes(32).toString("hex");
 const manifestPath = () => {
   if (!folder) throw Error("Creator workspace is still loading.");
   return join(folder, "modx.json");
 };
 const settingsPath = () => join(folder, "creator.json");
+const blankManifest = () => ({ name:"", game:"", game_version:"", author:"", description:"", topic:"mod-x-community", layout:{bindings:[],groups:[]} });
+const blankSettings = () => ({ game_executable:"", repository:"", tag:"" });
 const send = async () => {
   try { const data = { folder, manifest: JSON.parse(await readFile(manifestPath(), "utf8")), settings: JSON.parse(await readFile(settingsPath(), "utf8")) }; window?.webContents.send("project", data); floating?.webContents.send("project", data); }
   catch (error) { window?.webContents.send("project", { folder, error: String(error) }); }
@@ -27,23 +34,39 @@ const send = async () => {
 const select = async path => {
   folder = resolve(path);
   await mkdir(folder, { recursive: true });
-  try { await readFile(manifestPath()); } catch (error) { if (error.code !== "ENOENT") throw error; await writeFile(manifestPath(), JSON.stringify({ name:"", game:"", game_version:"", author:"", description:"", topic:"mod-x-community", layout:{bindings:[],groups:[]} }, null, 2) + "\n"); }
-  try { await readFile(settingsPath()); } catch (error) { if (error.code !== "ENOENT") throw error; await writeFile(settingsPath(), JSON.stringify({ game_executable:"", repository:"", tag:"" }, null, 2) + "\n"); }
+  try { await readFile(manifestPath()); } catch (error) { if (error.code !== "ENOENT") throw error; await writeFile(manifestPath(), JSON.stringify(blankManifest(), null, 2) + "\n"); }
+  try { await readFile(settingsPath()); } catch (error) { if (error.code !== "ENOENT") throw error; await writeFile(settingsPath(), JSON.stringify(blankSettings(), null, 2) + "\n"); }
   watcher?.close();
   watcher = watch(folder, { persistent: false }, (_event, name) => { if (name === "modx.json" || name === "creator.json") void send(); });
   await send();
 };
 const run = (file, args, timeout = 30000) => exec(file, args, { windowsHide: true, timeout, maxBuffer: 1024 * 1024 });
-const handoffText = async () => {
-  const manifest = await readFile(manifestPath(), "utf8");
-  const settings = await readFile(settingsPath(), "utf8");
-  const prompt = aiPrompt(folder, true, manifest)
-    .replace("To preview in Mod X, package modx.json and the declared built files in a ZIP or RAR, then import it in that game's Community section.", "The Mod X Creator executable previews changes to modx.json using the player app's Community and overlay renderers.")
-    .replace("When I approve the result, seal checksums with modx seal FOLDER and prepare the final release archive.", "When I approve the preview, I save modx.json itself. Use that exact layout in the release, build the real DLL, package the compiled files and manifest in a ZIP or RAR, and upload through your authorized GitHub workflow. Creator does not upload anything.");
-  return `Mod X Creator AI handoff\n\nWorkspace: ${folder}\n\nDesign the Community page and game overlay from my instructions. Edit modx.json and creator.json in this workspace; Creator watches those files and updates the preview automatically. I press Save when I am happy, and Creator exports the actual modx.json. Use the saved JSON and build the real DLL before packaging and uploading the release. No Mod X source or GitHub login in Creator is needed. Keep credentials out of project files.\n\nCreator settings (not credentials):\n\`\`\`json\n${settings.trim()}\n\`\`\`\n\n${prompt}\n`;
+const bridgeResponse = (res, status, value) => { res.writeHead(status, { "Content-Type":"application/json", "Cache-Control":"no-store" }); res.end(JSON.stringify(value)); };
+const bridgeBody = async req => {
+  let body = "";
+  for await (const chunk of req) { body += chunk; if (Buffer.byteLength(body) > 131072) throw Error("Request exceeds 128 KiB"); }
+  return JSON.parse(body);
+};
+const startBridge = async () => {
+  bridge = createServer(async (req, res) => {
+    const host = `127.0.0.1:${bridge.address().port}`;
+    if (req.headers.host !== host || (req.headers.origin && req.headers.origin !== `http://${host}`)) return bridgeResponse(res, 403, { error:"Invalid local origin" });
+    if (req.headers.authorization !== `Bearer ${bridgeToken}`) return bridgeResponse(res, 401, { error:"Unauthorized" });
+    try {
+      if (req.url !== "/mcp" || req.method !== "POST") return bridgeResponse(res, 404, { error:"Unknown operation" });
+      const body = await bridgeBody(req);
+      await handleMcpRequest(req, res, body, {
+        read: async () => ({ manifest:JSON.parse(await readFile(manifestPath(), "utf8")), settings:JSON.parse(await readFile(settingsPath(), "utf8")) }),
+        writeDesign: async manifest => { validate(manifest, false); const data = JSON.stringify(manifest, null, 2) + "\n"; if (Buffer.byteLength(data) > 65536) throw Error("modx.json exceeds 64 KiB"); await writeFile(manifestPath(), data); await send(); return { ok:true }; },
+        writeSettings: async value => { const settings = { ...blankSettings(), ...value }; await writeFile(settingsPath(), JSON.stringify(settings, null, 2) + "\n"); await send(); return { ok:true }; }
+      });
+    } catch (error) { if (!res.headersSent) return bridgeResponse(res, 400, { error:String(error.message || error) }); res.end(); }
+  });
+  await new Promise((resolve, reject) => { bridge.once("error", reject); bridge.listen(0, "127.0.0.1", resolve); });
 };
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  await startBridge();
   Menu.setApplicationMenu(null);
   window = new BrowserWindow({ width: 1520, height: 960, minWidth: 1050, minHeight: 700, title: "Mod X Creator",
     webPreferences: { preload: join(here, "preload.cjs"), contextIsolation: true, nodeIntegration: false, sandbox: true } });
@@ -61,10 +84,19 @@ app.whenReady().then(() => {
     return `Saved ${result.filePath}. Give this modx.json to your AI for the release.`;
   });
   ipcMain.handle("handoff", async () => {
-    const handoff = await handoffText();
-    await writeFile(join(folder, "MODX_AI_PROMPT.md"), handoff);
-    clipboard.writeText(handoff);
-    return `AI handoff copied. Workspace: ${folder}`;
+    if (!folder) throw Error("Creator workspace is still loading.");
+    const handoff = { type:"mcp", transport:"streamable-http", url:`http://127.0.0.1:${bridge.address().port}/mcp`, headers:{ Authorization:`Bearer ${bridgeToken}` }, tools:["get_preview","set_design","set_preview_settings"] };
+    clipboard.writeText(JSON.stringify(handoff, null, 2));
+    return "AI connection copied. Give it to a local AI agent while Creator is open.";
+  });
+  ipcMain.handle("clear", async () => {
+    const { response } = await dialog.showMessageBox(window, { type:"warning", buttons:["Cancel", "Clear design"], defaultId:0, cancelId:0, title:"Clear Creator design", message:"Clear the current Creator design for another game?", detail:"This resets the live modx.json and creator.json in Creator's workspace. A modx.json you already saved elsewhere stays untouched." });
+    if (response !== 1) return "Clear cancelled.";
+    floating?.close(); floating = undefined; dismissed = false;
+    await writeFile(manifestPath(), JSON.stringify(blankManifest(), null, 2) + "\n");
+    await writeFile(settingsPath(), JSON.stringify(blankSettings(), null, 2) + "\n");
+    await send();
+    return "Creator cleared and ready for another game. Copy AI connection to begin.";
   });
   ipcMain.handle("running-game", async (_event, executable) => {
     if (!/^[\w .()-]{1,120}\.exe$/i.test(executable || "")) return false;
@@ -90,4 +122,4 @@ app.whenReady().then(() => {
 });
 
 app.on("window-all-closed", () => app.quit());
-app.on("before-quit", () => watcher?.close());
+app.on("before-quit", () => { watcher?.close(); bridge?.close(); });

@@ -12,7 +12,7 @@ type Control={label:string;kind:"toggle"|"apply"|"slider"|"stepper";binding:stri
 type Manifest={name:string;game:string;game_version:string;author:string;description:string;cheat_file?:string;mod_file?:string;layout?:{bindings:string[];groups:{label:string;controls:Control[]}[]};overlay?:{title:string;accent:string;background:string;text:string;row_height:number;width?:number;height?:number};files?:{path:string;role:string}[]};
 type Settings={game_executable?:string;repository?:string;tag?:string};
 type Project={folder?:string;manifest?:Manifest;settings?:Settings;error?:string};
-type Bridge={load:()=>Promise<void>;save:()=>Promise<string>;handoff:()=>Promise<string>;runningGame:(exe:string)=>Promise<boolean>;closeFloating:()=>Promise<void>;stopPreview:()=>Promise<void>;onProject:(fn:(project:Project)=>void)=>()=>void};
+type Bridge={load:()=>Promise<void>;save:()=>Promise<string>;handoff:()=>Promise<string>;clear:()=>Promise<string>;runningGame:(exe:string)=>Promise<boolean>;closeFloating:()=>Promise<void>;stopPreview:()=>Promise<void>;onProject:(fn:(project:Project)=>void)=>()=>void};
 declare global {interface Window{modxCreator:Bridge}}
 
 function Studio(){
@@ -41,12 +41,13 @@ function Studio(){
     <aside className="auto-sidebar creator-sidebar">
       <div className="brand"><div className="mark"><img src={icon} alt=""/></div><span>Mod X</span></div>
       <div className="nav-label">CREATOR</div><nav><button className="active"><span>Community preview</span></button></nav>
-      <div className="creator-side-section"><strong>AI handoff</strong><p>Tell your AI what game, controls and appearance you want. It edits the design; the preview updates here.</p><button disabled={!project.folder} onClick={()=>action(()=>window.modxCreator.handoff())}>Copy AI handoff</button></div>
+      <div className="creator-side-section"><strong>AI connection</strong><p>Copy the connection details for a local AI agent. It can read and update this live preview while Creator is open.</p><button disabled={!project.folder} onClick={()=>action(()=>window.modxCreator.handoff())}>Copy AI connection</button></div>
       <div className="creator-side-section"><strong>Save and share</strong><p>When the design looks right, save its modx.json. Give that file to your AI to build and upload the release.</p></div>
+      <div className="creator-side-section"><strong>New game</strong><p>Reset this preview when you are ready to design another game.</p><button disabled={!project.folder} onClick={()=>action(async()=>{const result=await window.modxCreator.clear();if(result.startsWith("Creator cleared"))setTab("community");return result;})}>Clear design</button></div>
       <div className="creator-side-section"><strong>Overlay preview</strong><p>{!exe?"Your AI will identify the game executable.":running?"Game detected · floating preview active":`Run ${exe} to show the floating preview.`}</p></div>
     </aside>
     <main className="auto-main creator-main">
-      <header className="topbar"><div><span>MOD X CREATOR</span><strong>Community preview</strong></div><div className="creator-top-actions"><button disabled={!project.folder} onClick={()=>action(()=>window.modxCreator.handoff())}>Copy AI handoff</button><button disabled={!canSave} onClick={()=>action(()=>window.modxCreator.save())}>Save modx.json</button></div></header>
+      <header className="topbar"><div><span>MOD X CREATOR</span><strong>Community preview</strong></div><div className="creator-top-actions"><button disabled={!project.folder} onClick={()=>action(()=>window.modxCreator.handoff())}>Copy AI connection</button><button disabled={!canSave} onClick={()=>action(()=>window.modxCreator.save())}>Save modx.json</button></div></header>
       {message&&<div role="status" className="creator-banner">{message}</div>}{project.error&&<div role="alert" className="creator-banner">{project.error}</div>}
       <div className="detail-page creator-detail">
         <section className="hero creator-hero"><div className="detail-cover creator-cover"><strong>{game}</strong></div><div className="detail-copy"><span>COMMUNITY DESIGN</span><h1>{game}</h1><p>{m?.game_version?`Version ${m.game_version}`:"Your AI will set the game and version."}</p><div className="compatibility">Preview in Mod X</div></div></section>
