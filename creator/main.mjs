@@ -1,12 +1,11 @@
-import { app, BrowserWindow, clipboard, ipcMain, shell, screen } from "electron";
-import { readFile, writeFile, mkdir, copyFile } from "node:fs/promises";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, screen } from "electron";
+import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { watch } from "node:fs";
 import { join, resolve, dirname } from "node:path";
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { validate, aiPrompt } from "../cli/modx-cli.mjs";
-import { publish } from "../cli/publish.mjs";
 
 const exec = promisify(execFile);
 const here = dirname(fileURLToPath(import.meta.url));
@@ -35,49 +34,37 @@ const select = async path => {
   await send();
 };
 const run = (file, args, timeout = 30000) => exec(file, args, { windowsHide: true, timeout, maxBuffer: 1024 * 1024 });
+const handoffText = async approved => {
+  const manifest = await readFile(manifestPath(), "utf8");
+  const settings = await readFile(settingsPath(), "utf8");
+  const prompt = aiPrompt(folder, true, manifest)
+    .replace("To preview in Mod X, package modx.json and the declared built files in a ZIP or RAR, then import it in that game's Community section.", "The Mod X Creator executable previews changes to modx.json using the player app's Community and overlay renderers.")
+    .replace("When I approve the result, seal checksums with modx seal FOLDER and prepare the final release archive.", "After I approve the design, build the real DLL, declare it in modx.json, seal checksums and create the release ZIP. Upload the finished release to my own GitHub repository using my authorized AI workflow. The Creator app does not upload anything.");
+  return `Mod X Creator ${approved ? "approved design" : "AI handoff"}\n\nWorkspace: ${folder}\n\n${approved ? "I approved the design below. Build the working DLL and support files, package them with modx.json in a ZIP or RAR, and upload through my AI to my GitHub repository. Keep editable .CT files outside the release archive.\n\n" : "Design the Community page and game overlay from my instructions. Edit modx.json and creator.json in the workspace; the preview updates automatically.\n\n"}No Mod X source is needed. The Creator only previews and saves the design. GitHub credentials must stay out of project files and this handoff.\n\nCreator settings (not credentials):\n\`\`\`json\n${settings.trim()}\n\`\`\`\n\n${prompt}\n`;
+};
 
 app.whenReady().then(() => {
+  Menu.setApplicationMenu(null);
   window = new BrowserWindow({ width: 1520, height: 960, minWidth: 1050, minHeight: 700, title: "Mod X Creator",
     webPreferences: { preload: join(here, "preload.cjs"), contextIsolation: true, nodeIntegration: false, sandbox: true } });
   window.loadFile(join(here, "dist/index.html"));
   const projectArg = process.argv.indexOf("--project");
   const workspace = projectArg >= 0 && process.argv[projectArg + 1] ? process.argv[projectArg + 1] : join(app.getPath("userData"), "workspace");
   window.webContents.once("did-finish-load", () => void select(workspace));
-  window.webContents.setWindowOpenHandler(({ url }) => { if (url.startsWith("https://github.com/")) void shell.openExternal(url); return { action: "deny" }; });
   ipcMain.handle("load", async () => { if (folder) await send(); });
   ipcMain.handle("save", async () => {
     const manifest = JSON.parse(await readFile(manifestPath(), "utf8"));
     validate(manifest, false);
-    await copyFile(manifestPath(), join(folder, "approved-design.json"));
-    return "Design saved. The approved package is ready to upload to GitHub.";
+    const result = await dialog.showSaveDialog(window, { title: "Save design for your AI", defaultPath: join(app.getPath("downloads"), "ModX-design-handoff.md"), filters: [{ name: "Markdown", extensions: ["md"] }] });
+    if (result.canceled || !result.filePath) return "Save cancelled.";
+    await writeFile(result.filePath, await handoffText(true));
+    return `Design saved to ${result.filePath}. Give this file to your AI to build and upload the release.`;
   });
   ipcMain.handle("handoff", async () => {
-    const path = join(folder, "MODX_AI_PROMPT.md");
-    let existing = "";
-    try { existing = await readFile(manifestPath(), "utf8"); } catch {}
-    const prompt = aiPrompt(folder, true, existing)
-      .replace("To preview in Mod X, package modx.json and the declared built files in a ZIP or RAR, then import it in that game's Community section.", "The Mod X Creator executable previews this file immediately using the player app's Community and overlay renderers. Save it there after each design revision.")
-      .replace("When I approve the result, seal checksums with modx seal FOLDER and prepare the final release archive.", "Build the working DLL and declare it in modx.json before I press Save design. The creator executable validates, seals, packages and publishes the ZIP through my GitHub login when I press Upload to GitHub.");
-    const handoff = `Mod X Creator handoff\n\nWork in ${folder}. Read MODX_AI_PROMPT.md and modx.json. You design the Community layout and overlay; I only review the preview and press Save design. Edit creator.json with game_executable (the running game's .exe name), repository (owner/repository), and tag. Keep credentials out of project files. Build the real cheat DLL and declare it in modx.json before I save the finished design. The creator executable previews changes automatically. Do not require the Mod X source.\n\n${prompt}`;
-    await writeFile(path, handoff);
+    const handoff = await handoffText(false);
+    await writeFile(join(folder, "MODX_AI_PROMPT.md"), handoff);
     clipboard.writeText(handoff);
     return `AI handoff copied. Workspace: ${folder}`;
-  });
-  ipcMain.handle("github-status", async () => {
-    try { const { stdout } = await run("gh", ["api", "user", "--jq", ".login"]); return `Signed in as ${stdout.trim()}`; }
-    catch { return "GitHub CLI is missing or you are signed out. Install GitHub CLI, then use Sign in."; }
-  });
-  ipcMain.handle("github-login", async () => {
-    // GitHub CLI owns the browser device flow and stores credentials outside this project.
-    try { await run("gh", ["auth", "status"]); return "Already signed in to GitHub."; } catch {}
-    return new Promise((done, fail) => {
-      const child = spawn("gh", ["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
-      let output = "";
-      const progress = chunk => { output += chunk.toString(); window?.webContents.send("github-progress", output.slice(-4000)); if (/Press Enter to open/i.test(output)) child.stdin.write("\n"); };
-      child.stdout.on("data", progress); child.stderr.on("data", progress);
-      child.on("error", error => fail(Error("Install GitHub CLI to sign in: " + error.message)));
-      child.on("close", code => code === 0 ? done("Signed in to GitHub.") : fail(Error("GitHub sign-in did not finish. " + output.slice(-1000))));
-    });
   });
   ipcMain.handle("running-game", async (_event, executable) => {
     if (!/^[\w .()-]{1,120}\.exe$/i.test(executable || "")) return false;
@@ -100,13 +87,6 @@ app.whenReady().then(() => {
   });
   ipcMain.handle("floating-close", () => { dismissed = true; floating?.close(); floating = undefined; });
   ipcMain.handle("stop-preview", () => { floating?.close(); floating = undefined; dismissed = false; });
-  ipcMain.handle("publish", async () => {
-    const approved = await readFile(join(folder, "approved-design.json"), "utf8").catch(() => { throw Error("Press Save design before publishing."); });
-    const current = await readFile(manifestPath(), "utf8");
-    if (approved !== current) throw Error("The design changed since approval. Review it and press Save design again.");
-    const { repository, tag } = JSON.parse(await readFile(settingsPath(), "utf8"));
-    return publish(folder, repository, tag);
-  });
 });
 
 app.on("window-all-closed", () => app.quit());
