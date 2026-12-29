@@ -42,11 +42,11 @@ function Studio(){
       <div className="brand"><div className="mark"><img src={icon} alt=""/></div><span>Mod X</span></div>
       <div className="nav-label">CREATOR</div><nav><button className="active"><span>Community preview</span></button></nav>
       <div className="creator-side-section"><strong>AI handoff</strong><p>Tell your AI what game, controls and appearance you want. It edits the design; the preview updates here.</p><button disabled={!project.folder} onClick={()=>action(()=>window.modxCreator.handoff())}>Copy AI handoff</button></div>
-      <div className="creator-side-section"><strong>Save and share</strong><p>When the design looks right, save a handoff file and give it to your AI. Your AI builds the release and uploads it through GitHub.</p></div>
+      <div className="creator-side-section"><strong>Save and share</strong><p>When the design looks right, save its modx.json. Give that file to your AI to build and upload the release.</p></div>
       <div className="creator-side-section"><strong>Overlay preview</strong><p>{!exe?"Your AI will identify the game executable.":running?"Game detected · floating preview active":`Run ${exe} to show the floating preview.`}</p></div>
     </aside>
     <main className="auto-main creator-main">
-      <header className="topbar"><div><span>MOD X CREATOR</span><strong>Community preview</strong></div><div className="creator-top-actions"><button disabled={!project.folder} onClick={()=>action(()=>window.modxCreator.handoff())}>Copy AI handoff</button><button disabled={!canSave} onClick={()=>action(()=>window.modxCreator.save())}>Save design for AI</button></div></header>
+      <header className="topbar"><div><span>MOD X CREATOR</span><strong>Community preview</strong></div><div className="creator-top-actions"><button disabled={!project.folder} onClick={()=>action(()=>window.modxCreator.handoff())}>Copy AI handoff</button><button disabled={!canSave} onClick={()=>action(()=>window.modxCreator.save())}>Save modx.json</button></div></header>
       {message&&<div role="status" className="creator-banner">{message}</div>}{project.error&&<div role="alert" className="creator-banner">{project.error}</div>}
       <div className="detail-page creator-detail">
         <section className="hero creator-hero"><div className="detail-cover creator-cover"><strong>{game}</strong></div><div className="detail-copy"><span>COMMUNITY DESIGN</span><h1>{game}</h1><p>{m?.game_version?`Version ${m.game_version}`:"Your AI will set the game and version."}</p><div className="compatibility">Preview in Mod X</div></div></section>
