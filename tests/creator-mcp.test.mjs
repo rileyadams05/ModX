@@ -10,7 +10,9 @@ test("Creator MCP tools read and update the live preview", async () => {
   const actions = {
     read: async () => ({ manifest, settings }),
     writeDesign: async value => { manifest = value; return { ok:true }; },
-    writeSettings: async value => { settings = { ...settings, ...value }; return { ok:true }; }
+    writeSettings: async value => { settings = { ...settings, ...value }; return { ok:true }; },
+    importAssets: async paths => ({ imported:paths }),
+    inspectAsset: async path => ({ path, format:"text" })
   };
   const server = createServer(async (req, res) => {
     let body = "";
@@ -29,7 +31,7 @@ test("Creator MCP tools read and update the live preview", async () => {
     const init = await call(1, "initialize", { protocolVersion:"2025-06-18", capabilities:{}, clientInfo:{ name:"test", version:"1" } });
     assert.equal(init.result.serverInfo.name, "modx-creator");
     const tools = await call(2, "tools/list");
-    assert.deepEqual(tools.result.tools.map(tool => tool.name), ["get_preview", "set_design", "set_preview_settings"]);
+    assert.deepEqual(tools.result.tools.map(tool => tool.name), ["get_preview", "set_design", "import_assets", "inspect_asset", "set_preview_settings"]);
     const next = { ...manifest, name:"Changed design" };
     await call(3, "tools/call", { name:"set_design", arguments:{ manifest:next } });
     await call(4, "tools/call", { name:"set_preview_settings", arguments:{ game_executable:"Game.exe" } });

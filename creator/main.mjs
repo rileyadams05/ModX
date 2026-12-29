@@ -1,5 +1,5 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, screen } from "electron";
-import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { readFile, writeFile, mkdir, rm } from "node:fs/promises";
 import { watch } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { execFile } from "node:child_process";
@@ -9,6 +9,7 @@ import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
 import { validate } from "../cli/modx-cli.mjs";
 import { handleMcpRequest } from "./mcp-server.mjs";
+import { importAssets, inspectAsset, assetStatus } from "../cli/import-assets.mjs";
 
 const exec = promisify(execFile);
 const here = dirname(fileURLToPath(import.meta.url));
@@ -28,7 +29,7 @@ const settingsPath = () => join(folder, "creator.json");
 const blankManifest = () => ({ name:"", game:"", game_version:"", author:"", description:"", topic:"mod-x-community", layout:{bindings:[],groups:[]} });
 const blankSettings = () => ({ game_executable:"", repository:"", tag:"" });
 const send = async () => {
-  try { const data = { folder, manifest: JSON.parse(await readFile(manifestPath(), "utf8")), settings: JSON.parse(await readFile(settingsPath(), "utf8")) }; window?.webContents.send("project", data); floating?.webContents.send("project", data); }
+  try { const manifest = JSON.parse(await readFile(manifestPath(), "utf8")); const data = { folder, manifest, assets:await assetStatus(folder, manifest), settings: JSON.parse(await readFile(settingsPath(), "utf8")) }; window?.webContents.send("project", data); floating?.webContents.send("project", data); }
   catch (error) { window?.webContents.send("project", { folder, error: String(error) }); }
 };
 const select = async path => {
@@ -56,9 +57,11 @@ const startBridge = async () => {
       if (req.url !== "/mcp" || req.method !== "POST") return bridgeResponse(res, 404, { error:"Unknown operation" });
       const body = await bridgeBody(req);
       await handleMcpRequest(req, res, body, {
-        read: async () => ({ manifest:JSON.parse(await readFile(manifestPath(), "utf8")), settings:JSON.parse(await readFile(settingsPath(), "utf8")) }),
+        read: async () => { const manifest=JSON.parse(await readFile(manifestPath(), "utf8")); return { project:folder, manifest, assets:await assetStatus(folder, manifest), settings:JSON.parse(await readFile(settingsPath(), "utf8")) }; },
         writeDesign: async manifest => { validate(manifest, false); const data = JSON.stringify(manifest, null, 2) + "\n"; if (Buffer.byteLength(data) > 65536) throw Error("modx.json exceeds 64 KiB"); await writeFile(manifestPath(), data); await send(); return { ok:true }; },
-        writeSettings: async value => { const settings = { ...blankSettings(), ...value }; await writeFile(settingsPath(), JSON.stringify(settings, null, 2) + "\n"); await send(); return { ok:true }; }
+        writeSettings: async value => { const settings = { ...blankSettings(), ...value }; await writeFile(settingsPath(), JSON.stringify(settings, null, 2) + "\n"); await send(); return { ok:true }; },
+        importAssets: async paths => { const result = await importAssets(folder, paths); await send(); return result; },
+        inspectAsset: path => inspectAsset(folder, path)
       });
     } catch (error) { if (!res.headersSent) return bridgeResponse(res, 400, { error:String(error.message || error) }); res.end(); }
   });
@@ -75,6 +78,11 @@ app.whenReady().then(async () => {
   const workspace = projectArg >= 0 && process.argv[projectArg + 1] ? process.argv[projectArg + 1] : join(app.getPath("userData"), "workspace");
   window.webContents.once("did-finish-load", () => void select(workspace));
   ipcMain.handle("load", async () => { if (folder) await send(); });
+  ipcMain.handle("import-files", async (_event, paths) => {
+    const result = await importAssets(folder, paths);
+    await send();
+    return `Added ${result.imported.length} file${result.imported.length === 1 ? "" : "s"} to the Creator preview. Your AI can now set their controls.`;
+  });
   ipcMain.handle("save", async () => {
     const manifest = JSON.parse(await readFile(manifestPath(), "utf8"));
     validate(manifest, false);
@@ -85,7 +93,7 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle("handoff", async () => {
     if (!folder) throw Error("Creator workspace is still loading.");
-    const handoff = { type:"mcp", transport:"streamable-http", url:`http://127.0.0.1:${bridge.address().port}/mcp`, headers:{ Authorization:`Bearer ${bridgeToken}` }, tools:["get_preview","set_design","set_preview_settings"] };
+    const handoff = { type:"mcp", transport:"streamable-http", url:`http://127.0.0.1:${bridge.address().port}/mcp`, headers:{ Authorization:`Bearer ${bridgeToken}` }, tools:["get_preview","import_assets","inspect_asset","set_design","set_preview_settings"] };
     clipboard.writeText(JSON.stringify(handoff, null, 2));
     return "AI connection copied. Give it to a local AI agent while Creator is open.";
   });
@@ -95,6 +103,9 @@ app.whenReady().then(async () => {
     floating?.close(); floating = undefined; dismissed = false;
     await writeFile(manifestPath(), JSON.stringify(blankManifest(), null, 2) + "\n");
     await writeFile(settingsPath(), JSON.stringify(blankSettings(), null, 2) + "\n");
+    const assets = resolve(folder, "assets");
+    if (!assets.toLowerCase().startsWith((resolve(folder) + "\\").toLowerCase())) throw Error("Invalid Creator assets folder.");
+    await rm(assets, { recursive:true, force:true });
     await send();
     return "Creator cleared and ready for another game. Copy AI connection to begin.";
   });

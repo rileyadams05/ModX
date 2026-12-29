@@ -28,13 +28,13 @@ Add a local MCP server entry in the AI client's configuration. Use the absolute 
 }
 ```
 
-The MCP server uses the standard local stdio transport. It only reads or writes `modx.json` and the optional `creator.json` preview settings in the selected project. It does not run shell commands, execute packages, publish releases, or access the Mod X player app. The AI can call `get_design`, `get_design_spec`, `set_design`, `validate_design`, and `set_preview_settings`.
+The MCP server uses the standard local stdio transport. It reads or writes `modx.json` and the optional `creator.json` preview settings in the selected project, `import_assets` copies files supplied by the creator into that project, and `inspect_asset` shows a bounded text preview or binary header. It does not run shell commands, execute packages, publish releases, or access the Mod X player app. The AI can call `get_design`, `get_design_spec`, `import_assets`, `inspect_asset`, `set_design`, `validate_design`, and `set_preview_settings`.
 
-The `set_design` tool applies the same manifest and layout validation as the CLI. It writes the selected project's actual `modx.json` atomically. The AI can change Community group names, controls, bindings, package metadata, and overlay appearance. It must not claim a cheat or mod was built unless the actual compiled file exists. The CLI never compiles a DLL.
+The `set_design` tool applies the same manifest and layout validation as the CLI. It writes the selected project's actual `modx.json` atomically. The AI can change Community group names, controls, bindings, package metadata, and overlay appearance. It must not claim a cheat or mod was built unless the actual file exists. The CLI does not compile files.
 
-## Optional visual preview
+## Creator visual preview
 
-The separate `ModX-Creator.exe` companion can preview a project using Mod X's actual `CheatList` and `OverlayPanel` components. It is optional. It does not install or launch the Mod X player app and does not need the AI to access Mod X source. Launch `ModX-Creator.exe --project D:\ModXProjects\ExamplePack` to preview the same folder used by `modx mcp serve`; CLI or AI changes then appear in the preview. A game overlay preview is a desktop preview and does not inject into a game or execute cheats.
+Open `ModX-Creator.exe` to see the blank Community preview. Drop any existing cheat or mod files into it, or give their local paths to your AI and have it call `import_assets`. The preview remains blank until the files exist and the AI has set the package details. The AI uses the copied MCP connection to inspect available files and edit the live `modx.json`; the preview uses Mod X's actual `CheatList` and `OverlayPanel` components. Save `modx.json` when the layout is right, or clear the design for another game. To resume a project, launch `ModX-Creator.exe --project D:\ModXProjects\ExamplePack`. The Creator does not install or launch the Mod X player app and does not need the AI to access Mod X source. A game overlay preview is a desktop preview and does not inject into a game or execute cheats.
 
 ## CLI commands
 
@@ -53,6 +53,6 @@ modx seal FOLDER
 modx publish FOLDER --repo OWNER/REPO --tag VERSION
 ```
 
-`validate --draft` checks an unfinished design. Complete validation requires a declared `.dll` path for a cheat package and the package's required fields. `seal` reads the actual declared files and calculates their SHA-256 checksums, so those files must exist before sealing. `publish` uses the caller's GitHub authorization and is separate from MCP design tools.
+`validate --draft` checks an unfinished design. Complete validation requires a declared cheat or mod file and the package's required fields; the file extension is unrestricted. `seal` reads the actual declared files and calculates their SHA-256 checksums, so those files must exist before sealing. `publish` uses the caller's GitHub authorization and is separate from MCP design tools.
 
-Community releases contain `modx.json` and their declared compiled files in a ZIP or RAR. Keep editable Cheat Engine `.CT` projects outside release archives. The player app validates and imports the package, but does not execute arbitrary community code.
+Community releases contain `modx.json` and their declared files in a ZIP or RAR. These may include DLL, CT or other compatible cheat and mod files. The player app validates and imports the package, but does not execute arbitrary community code. Describe the real controls and their types to your AI; the CLI cannot infer a DLL's behavior from its bytes.

@@ -4,6 +4,7 @@ import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { registerDesignTools } from "./mcp-tools.mjs";
 import { validate } from "./modx-cli.mjs";
+import { importAssets, inspectAsset } from "./import-assets.mjs";
 
 const blankSettings = () => ({ game_executable:"", repository:"", tag:"" });
 const validSettings = settings => {
@@ -67,6 +68,8 @@ export async function serveMcp(projectFolder) {
       await writeFile(settingsPath,JSON.stringify(settings,null,2)+"\n");
       return { ok:true, file:"creator.json" };
     },
+    importAssets:paths => importAssets(folder, paths),
+    inspectAsset:path => inspectAsset(folder, path),
   };
   registerDesignTools(server,actions);
   const transport=new StdioServerTransport();

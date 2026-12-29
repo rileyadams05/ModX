@@ -36,8 +36,7 @@ test("standalone creator CLI writes a community release manifest and rejects inv
     assert.match(webPrompt,/Custom|Infinite health/);
     assert.match(webPrompt,/ZIP or RAR/);
     assert.match(webPrompt,/extracts the archive/);
-    assert.match(webPrompt,/working Windows cheat DLL/);
-    assert.match(webPrompt,/Keep the editable \.CT project outside the release archive/);
+    assert.match(webPrompt,/whether DLL, CT or another compatible format/);
     assert.match(webPrompt,/validate FOLDER --draft/);
     assert.doesNotMatch(webPrompt,new RegExp(root.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")));
     assert.throws(()=>run("control",folder,"Player","toggle","infinite_health","Duplicate"),/duplicate|unused|unique/i);
@@ -55,8 +54,8 @@ test("creator validation catches manifests the desktop importer rejects",()=>{
   assert.throws(()=>validate({...base,extra:true}),/unsupported field/);
   assert.throws(()=>validate({...base,files:[{...base.files[0],extra:true}]}),/unsupported field/);
   assert.throws(()=>validate({...base,repository:"https://example.com/owner/repo"}),/GitHub repository URL/);
-  assert.throws(()=>validate({...base,files:[{role:"cheat",path:"source.ct"}]}),/\.CT project file/);
-  assert.throws(()=>validate({...base,files:[{role:"cheat",path:"source.exe"}]}),/compiled \.DLL/);
+  assert.doesNotThrow(()=>validate({...base,files:[{role:"cheat",path:"source.ct"}]}));
+  assert.doesNotThrow(()=>validate({...base,files:[{role:"cheat",path:"source.exe"}]}));
   assert.doesNotThrow(()=>validate({...base,files:[]},false));
   assert.throws(()=>validate({...base,files:Array.from({length:256},(_,i)=>({role:"cheat",path:`f${i}.dll`}))}),/At most 255 files/);
   assert.doesNotThrow(()=>validate({...base,layout:{bindings:["level"],groups:[{label:"Options",controls:[{label:"Level",kind:"slider",binding:"level",min:0,max:10,initial:3}]}]}}));

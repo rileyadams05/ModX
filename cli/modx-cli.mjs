@@ -84,8 +84,6 @@ function validate(m, complete=true) {
   const seen=new Set();
   for(const [key,path,sha,role] of files){
     if(!safeFile(path)||path.split(/[\\/]/).at(-1).toLowerCase()==="modx.json") fail(key+" needs a safe relative path");
-    if(complete && /\.ct$/i.test(path)) fail(key+" cannot include a .CT project file in the release archive");
-    if(complete && role==="cheat" && !/\.dll$/i.test(path)) fail(key+" must name a compiled .DLL for a cheat release");
     const normalized=path.replaceAll("\\","/").toLowerCase();
     if(seen.has(normalized)) fail(key+" duplicates a package file");
     seen.add(normalized);
@@ -162,7 +160,7 @@ async function main(args) {
       "Validate design drafts with modx validate FOLDER --draft (or node modx-cli.mjs validate FOLDER --draft). Show me the controls and overlay for review, and revise them until I am happy with the design. After you build and package the release, I can test its layout by importing the ZIP or RAR in Mod X. The app extracts the archive, finds a compatible 7-Zip or RAR tool when needed, and imports the package into the game's Community section."
     ).replace(
       "When I approve the result, seal checksums with modx seal FOLDER and prepare the final release archive.",
-      "Once I am happy with the design, implement and build the working Windows cheat DLL. Declare that real DLL in modx.json as cheat_file or a files entry with role cheat. Keep the editable .CT project outside the release archive. Run modx validate FOLDER, seal checksums with modx seal FOLDER, then create the ZIP or RAR containing modx.json, the DLL, and any declared support files. Match the archive layout of a root modx.json and DLL, with optional README and LICENSE. The CLI handles the design and manifest; your AI builds the DLL and creates the archive."
+      "Once I am happy with the design, use the actual cheat or mod files I supplied, whether DLL, CT or another compatible format. Declare those real files in modx.json with the right roles. Run modx validate FOLDER, seal checksums with modx seal FOLDER, then create the ZIP or RAR containing modx.json and every declared file. The CLI handles the design and manifest; my AI prepares the files and archive."
     ));
   }
   if(command==="init"){
