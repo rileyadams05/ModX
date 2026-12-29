@@ -3,8 +3,9 @@ import { readFile, writeFile, rename, realpath, mkdir } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { resolve, isAbsolute } from "node:path";
 
-const help = `Mod X Creator CLI
+const help = `Mod X CLI
 Usage
+  modx mcp serve FOLDER
   modx prompt FOLDER [--web]
   modx init FOLDER --name NAME --game GAME --game-version VERSION --author AUTHOR --description TEXT
   modx show FOLDER
@@ -138,6 +139,12 @@ async function save(folder,m) {
 async function main(args) {
   const [command,folder,...rest]=args;
   if(!command||command==="help"||command==="--help") return console.log(help);
+  if(command==="mcp") {
+    if(folder!=="serve"||!rest[0]||rest.length!==1) fail("Use mcp serve FOLDER");
+    const {serveMcp}=await import("./mcp-server.mjs");
+    await serveMcp(rest[0]);
+    return;
+  }
   if(!folder) fail(help);
   if(command==="prompt"){
     if(rest.length && !(rest.length===1 && rest[0]==="--web")) fail("Use prompt FOLDER [--web]");
