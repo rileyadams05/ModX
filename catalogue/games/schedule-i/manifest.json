@@ -1,0 +1,10 @@
+{
+  "gameId": "schedule-i",
+  "name": "Schedule I",
+  "identifiers": { "steam": "3164500" },
+  "executables": ["Schedule I.exe"],
+  "support": { "state": "no_trainer", "reason": "trainer_not_available" },
+  "distributions": { "steam": { "supported": true, "reason": null } },
+  "trainers": [],
+  "engine": null
+}

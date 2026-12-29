@@ -23,6 +23,12 @@ dist-ssr
 
 # Rust / Tauri build output
 src-tauri/target/
+Release/
+.codex/
+MOD X/
+
+# Read-only upstream implementation references (cloned on demand).
+external/
 
 # Local Vortex Prime checkout. The hosted site and authentication bridge
 # remain in the separate Vortex-Prime-emu repository.

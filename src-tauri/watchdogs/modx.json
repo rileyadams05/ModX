@@ -1,0 +1,155 @@
+{
+  "author": "BUDM4N",
+  "cheat_file": "WatchDogs.dll",
+  "description": "18 single-player cheats for Watch Dogs (2014).",
+  "file_version": "0.1.0.1",
+  "game": "Watch Dogs",
+  "game_version": "1.06.329",
+  "layout": {
+    "bindings": [
+      "1",
+      "5",
+      "2",
+      "8",
+      "11",
+      "6",
+      "7",
+      "12",
+      "13",
+      "14",
+      "16",
+      "10",
+      "9",
+      "3",
+      "4",
+      "15",
+      "18",
+      "19"
+    ],
+    "groups": [
+      {
+        "controls": [
+          {
+            "binding": "1",
+            "kind": "toggle",
+            "label": "Infinite Health"
+          },
+          {
+            "binding": "5",
+            "kind": "toggle",
+            "label": "Infinite Focus"
+          },
+          {
+            "binding": "2",
+            "kind": "toggle",
+            "label": "Fast Kill"
+          }
+        ],
+        "label": "Player"
+      },
+      {
+        "controls": [
+          {
+            "binding": "8",
+            "kind": "toggle",
+            "label": "Infinite Ammo & Items"
+          },
+          {
+            "binding": "11",
+            "kind": "toggle",
+            "label": "No Reload"
+          }
+        ],
+        "label": "Weapons & Items"
+      },
+      {
+        "controls": [
+          {
+            "binding": "6",
+            "kind": "toggle",
+            "label": "Infinite Vehicle Health"
+          }
+        ],
+        "label": "Vehicles"
+      },
+      {
+        "controls": [
+          {
+            "binding": "7",
+            "kind": "toggle",
+            "label": "Infinite Phone Battery"
+          },
+          {
+            "binding": "12",
+            "kind": "toggle",
+            "label": "Freeze Hacking Timer"
+          },
+          {
+            "binding": "13",
+            "kind": "toggle",
+            "label": "Infinite Digital Trip Time"
+          },
+          {
+            "binding": "14",
+            "kind": "toggle",
+            "label": "Infinite Spider-Tank Energy"
+          }
+        ],
+        "label": "Hacking & Digital Trips"
+      },
+      {
+        "controls": [
+          {
+            "binding": "16",
+            "kind": "toggle",
+            "label": "Undetected in Missions"
+          },
+          {
+            "binding": "10",
+            "kind": "toggle",
+            "label": "Undetected by Police"
+          },
+          {
+            "binding": "9",
+            "kind": "toggle",
+            "label": "No Wanted Level"
+          }
+        ],
+        "label": "Stealth & Police"
+      },
+      {
+        "controls": [
+          {
+            "binding": "3",
+            "kind": "toggle",
+            "label": "Infinite Cash"
+          },
+          {
+            "binding": "4",
+            "kind": "toggle",
+            "label": "Infinite Skill Points"
+          },
+          {
+            "binding": "15",
+            "kind": "toggle",
+            "label": "Full Reputation"
+          },
+          {
+            "binding": "18",
+            "kind": "apply",
+            "label": "Max Level (50)"
+          },
+          {
+            "binding": "19",
+            "kind": "apply",
+            "label": "Max XP (127,500)"
+          }
+        ],
+        "label": "Progression"
+      }
+    ]
+  },
+  "name": "Watch Dogs Trainer",
+  "topic": "mod-x-community",
+  "sha256": "4fdbc5211f869e22a1de20c0f7fd9a39bd65f04bf68bfd3bbf4ca9b7c01d3cba"
+}

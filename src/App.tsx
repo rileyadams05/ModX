@@ -1,202 +1,469 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { WatchDogs } from "./WatchDogs";
+import { CheatList } from "./CheatList";
+import { GameCommunity, LibraryDrops } from "./Community";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import modxIcon from "./assets/modx-icon.png";
+import { SettingsPage } from "./settings/SettingsPage";
+import { useLocale } from "./i18n";
+import { useTheme } from "./theme/useTheme";
+import { useUpdater } from "./updater/useUpdater";
 import "./App.css";
 
-type RunningProcess = { pid: number; name: string; displayName: string; executable?: string; iconDataUrl?: string };
-type SavedTarget = { processName: string; executable?: string };
-type LibraryGame = { id: string; serviceId: string; displayName: string; installPath: string; executablePath?: string; executableName?: string; discoverySource: "mainLibrary" | "savedProcess"; isAvailable: boolean; iconDataUrl?: string; hasCustomIcon: boolean; needsIconUpgrade: boolean };
-type GameService = { id: string; name: string; mainLibraryPath: string; createdAt: number; updatedAt: number; pathAvailable: boolean; games: LibraryGame[]; scanError?: string; iconDataUrl?: string; hasCustomIcon: boolean };
-type ProcessGameAdded = { services: GameService[]; serviceId: string; processName: string; executable: string };
-type View = { kind: "service"; serviceId: string } | { kind: "empty" };
-type IconName = "games" | "community" | "settings" | "search" | "process" | "check" | "clock" | "close" | "shield" | "refresh" | "chevron" | "gamepad" | "plus" | "folder" | "play" | "trash";
+type Source = "steam" | "epic" | "gog" | "ubisoft" | "ea" | "xbox" | "microsoft-store" | "battlenet" | "rockstar" | "custom";
+type Installation = { id: string; title: string; source: Source; sourceGameId?: string; sourceNamespace?: string; installDirectory: string; executablePath?: string; launchUri?: string; gameVersion?: string; executableVersion?: string; coverPath?: string; heroPath?: string; installed: boolean; modFrameworks: string[] };
+type Feature = { id: string; name: string; type: string; defaultHotkey?: string };
+type Trainer = { gameId: string; trainerVersion: string; supportedVersions: string[]; features: Feature[] };
+type SupportState = "supported" | "unsupported" | "no-trainer" | "unknown" | "incompatible-build" | "incompatible-store" | "update-required";
+type Game = { modXGameId: string; title: string; identifiers: Record<string, string>; installations: Installation[]; catalogueGameId?: string; supportState: SupportState; supportReason?: string; coverPath?: string; heroPath?: string; trainer?: Trainer; compatibility: SupportState };
+type ProviderStatus = { source: string; count: number; error?: string };
+type Snapshot = { games: Game[]; providers: ProviderStatus[]; installationCount: number; uniqueGameCount: number; scannedAt: number };
+type CatalogueRefresh = { updated: boolean; snapshot: Snapshot };
+type LibraryPage = "library" | "settings";
+type GameContextMenu = { game: Game; x: number; y: number };
+type LibraryToolsMenu = { x: number; y: number; expanded: boolean };
+type ScanNotice = { id: number; scannedGames: number; compatibleGames: number };
+type EmulatorCheat = { id: string; gameId: string; title: string; platform: string; emulator: string; version: string; filename: string; sha256: string; fileSize: number; cheatCount: number };
 
-const icons: Record<IconName, React.ReactNode> = {
-  games: <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h10M7 12h7M7 16h5"/></>,
-  community: <><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></>,
-  settings: <><circle cx="12" cy="12" r="3"/><path d="M19 13.5a1.8 1.8 0 0 0 .4 2l.1.1-2.8 2.8-.1-.1a1.8 1.8 0 0 0-2-.4 1.8 1.8 0 0 0-1.1 1.7v.2h-4v-.2A1.8 1.8 0 0 0 8.4 18a1.8 1.8 0 0 0-2 .4l-.1.1-2.8-2.8.1-.1a1.8 1.8 0 0 0 .4-2A1.8 1.8 0 0 0 2.3 12h-.2V8h.2A1.8 1.8 0 0 0 4 6.9a1.8 1.8 0 0 0-.4-2l-.1-.1L6.3 2l.1.1a1.8 1.8 0 0 0 2 .4A1.8 1.8 0 0 0 9.5.8V.6h4v.2a1.8 1.8 0 0 0 1.1 1.7 1.8 1.8 0 0 0 2-.4l.1-.1 2.8 2.8-.1.1a1.8 1.8 0 0 0-.4 2A1.8 1.8 0 0 0 20.7 8h.2v4h-.2a1.8 1.8 0 0 0-1.7 1.5Z"/></>,
-  search: <><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></>,
-  process: <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></>,
-  check: <path d="m5 12 4 4L19 6"/>, clock: <><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>, close: <path d="m6 6 12 12M18 6 6 18"/>,
-  shield: <><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></>, refresh: <><path d="M20 11a8 8 0 1 0 2 5"/><path d="M20 4v7h-7"/></>, chevron: <path d="m9 18 6-6-6-6"/>,
-  gamepad: <><path d="M6.5 8h11a4 4 0 0 1 3.8 5.2l-1.1 3.3a2.5 2.5 0 0 1-4.1 1l-1.7-1.5H9.6l-1.7 1.5a2.5 2.5 0 0 1-4.1-1l-1.1-3.3A4 4 0 0 1 6.5 8Z"/><path d="M7 11v4M5 13h4M16 12h.01M18 14h.01"/></>,
-  plus: <path d="M12 5v14M5 12h14"/>, folder: <><path d="M3 7h7l2 2h9v10H3Z"/><path d="M3 7V5h7l2 2"/></>, play: <path d="m8 5 11 7-11 7Z"/>, trash: <><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13"/></>,
-};
-function Icon({ name, size = 19 }: { name: IconName; size?: number }) { return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>{icons[name]}</svg>; }
-function diagnoseRenderedIcon(event: React.SyntheticEvent<HTMLImageElement>, label: string) { const image = event.currentTarget; console.info("[IconRenderer]", { label, source: "cached-data-url", originalWidth: image.naturalWidth, originalHeight: image.naturalHeight, renderedWidth: image.clientWidth, renderedHeight: image.clientHeight }); }
+const sourceName: Record<string, string> = { steam: "Steam", epic: "Epic Games", gog: "GOG", ubisoft: "Ubisoft Connect", ea: "EA app", xbox: "Xbox / Game Pass", "microsoft-store": "Microsoft Store", battlenet: "Battle.net", rockstar: "Rockstar", custom: "Manual" };
+const sourceOrder: Source[] = ["steam", "epic", "xbox", "microsoft-store", "gog", "ubisoft", "ea", "battlenet", "rockstar", "custom"];
+
+function gameSources(game: { installations: Array<{ source: string }> }) {
+  const sources = [...new Set(game.installations.map(installation => installation.source))]
+    .sort((left, right) => sourceOrder.indexOf(left as Source) - sourceOrder.indexOf(right as Source));
+  return sources.map(source => sourceName[source] ?? source).join(" + ");
+}
+
+function isEmulatorGame(game: Game) {
+  return game.installations.some(installation => installation.source === "custom" && !installation.executablePath?.toLowerCase().endsWith(".exe"));
+}
+
+function supportLabel(game: { supportState: string }) {
+  switch (game.supportState) {
+    case "supported": return "Trainer available";
+    case "unsupported": return "Unsupported by Mod X";
+    case "no-trainer": return "No trainer available";
+    case "incompatible-build": return "Installed build not supported";
+    case "incompatible-store": return "Store version not supported";
+    case "update-required": return "Version check required";
+    default: return "Support information unavailable";
+  }
+}
+
+function supportDetail(game: Game) {
+  if (game.supportState === "unsupported") return "The Mod X catalogue explicitly marks this game as unsupported.";
+  if (game.supportState === "unknown") return "Mod X does not currently have authoritative support information for this game.";
+  if (game.supportState === "no-trainer") return "This is a known Mod X game, but no official trainer is currently available.";
+  if (game.supportState === "incompatible-store") return "The game is known, but the installed storefront distribution is not compatible with the current trainer.";
+  if (game.supportState === "incompatible-build") return "The installed game build does not match a supported trainer build.";
+  if (game.supportState === "update-required") return "Mod X could not verify this installed build against the current trainer manifest.";
+  return "The installed distribution and build match the official Mod X trainer manifest.";
+}
+
+function useArtworkUrl(path?: string) {
+  const [url, setUrl] = useState<string>();
+  const [failed, setFailed] = useState(false);
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    const changed = () => setRevision(value => value + 1);
+    window.addEventListener("modx-artwork-refreshed", changed);
+    return () => window.removeEventListener("modx-artwork-refreshed", changed);
+  }, []);
+  useEffect(() => {
+    let active = true;
+    setUrl(undefined);
+    setFailed(false);
+    if (!path) return () => { active = false; };
+    void invoke<string>("read_artwork_asset", { path }).then(value => {
+      if (active) setUrl(value);
+    }).catch(() => {
+      if (active) setFailed(true);
+    });
+    return () => { active = false; };
+  }, [path, revision]);
+  return { url, failed };
+}
+
+function GameArtwork({ path, title }: { path?: string; title: string }) {
+  const { url, failed } = useArtworkUrl(path);
+  if (!path || failed) {
+    return <span className="artwork-placeholder" role="img" aria-label={`${title} title tile`}><strong>{title}</strong></span>;
+  }
+  if (!url) return <span className="artwork-placeholder artwork-loading" aria-label={`Loading artwork for ${title}`} />;
+  return <img src={url} alt={`${title} cover`} />;
+}
+
+function launchTarget(game: Game) {
+  return game.installations.find(item => item.installed && (item.launchUri || item.executablePath));
+}
+
+export function QuickLaunch({ history, games, launch }: {
+  history: string[];
+  games: Game[];
+  launch: (game: Game) => void;
+}) {
+  const available = new Map(games.filter(launchTarget).map(game => [game.modXGameId, game]));
+  const recent = history.flatMap(id => available.get(id) ?? []);
+  return <section className="quick-launch" aria-labelledby="quick-launch-title">
+    <div className="nav-label" id="quick-launch-title">QUICK LAUNCH</div>
+    {recent.length ? <nav aria-label="Recently launched games">
+      {recent.map(game => <button key={game.modXGameId} title={game.title}
+        aria-label={"Launch " + game.title} onClick={() => launch(game)}>
+        <span className="quick-cover" aria-hidden="true"><GameArtwork path={game.coverPath} title={game.title} /></span>
+        <span className="quick-title">{game.title}</span>
+      </button>)}
+    </nav> : <p>Launch a game to see it here.</p>}
+  </section>;
+}
 
 export default function App() {
-  const [services, setServices] = useState<GameService[]>([]);
-  const [processes, setProcesses] = useState<RunningProcess[]>([]);
-  const [target, setTarget] = useState<SavedTarget>();
-  const [view, setView] = useState<View>({ kind: "empty" });
-  const [selectedGame, setSelectedGame] = useState<LibraryGame>();
+  const theme = useTheme();
+  const locale = useLocale();
+  const updater = useUpdater();
+  const [library, setLibrary] = useState<Snapshot>();
+  const [recentIds, setRecentIds] = useState<string[]>([]);
+  const [selected, setSelected] = useState<Game>();
   const [query, setQuery] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [addOpen, setAddOpen] = useState(false);
-  const [setupServiceId, setSetupServiceId] = useState<string>();
-  const [serviceMenu, setServiceMenu] = useState<{ serviceId: string; x: number; y: number }>();
-  const [servicePendingDeletion, setServicePendingDeletion] = useState<GameService>();
-  const [serviceName, setServiceName] = useState("");
-  const [servicePath, setServicePath] = useState("");
   const [message, setMessage] = useState<string>();
-  const scanRunning = useRef(false);
-  const servicesRef = useRef<GameService[]>([]);
-  const attemptedOnlineIcons = useRef(new Set<string>());
-  const [resolvingIcons, setResolvingIcons] = useState<string[]>([]);
+  const [scanning, setScanning] = useState(true);
+  const [enabled, setEnabled] = useState<Record<string, Record<string, boolean>>>({});
+  const [page, setPage] = useState<LibraryPage>("library");
+  const [hiddenIds, setHiddenIds] = useState<Set<string>>(new Set());
+  const [hiddenReady, setHiddenReady] = useState(false);
+  const [contextMenu, setContextMenu] = useState<GameContextMenu>();
+  const [toolsMenu, setToolsMenu] = useState<LibraryToolsMenu>();
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkSelection, setBulkSelection] = useState<Set<string>>(new Set());
+  const [restoreAllOpen, setRestoreAllOpen] = useState(false);
 
-  function applyLibrary(fresh: GameService[]) {
-    if (JSON.stringify(fresh) === JSON.stringify(servicesRef.current)) return;
-    servicesRef.current = fresh; setServices(fresh);
-    setSelectedGame(current => current ? fresh.flatMap(service => service.games).find(game => game.id === current.id) : undefined);
-  }
-  async function refreshLibrary(showLoading = false, serviceId?: string) {
-    if (scanRunning.current) return;
-    scanRunning.current = true;
-    if (showLoading) { setLoading(true); setMessage(undefined); }
-    try {
-      const fresh = await invoke<GameService[]>("scan_game_library", { serviceId });
-      applyLibrary(fresh);
-      if (view.kind === "service" && !fresh.some(service => service.id === view.serviceId)) setView(fresh[0] ? { kind: "service", serviceId: fresh[0].id } : { kind: "empty" });
-      if (view.kind === "empty" && fresh[0]) setView({ kind: "service", serviceId: fresh[0].id });
-    } catch (error) { if (showLoading) setMessage(String(error)); }
-    finally { scanRunning.current = false; if (showLoading) setLoading(false); }
-  }
-  async function refreshProcesses() {
-    const fresh = await invoke<RunningProcess[]>("list_running_processes");
-    setProcesses(fresh);
-  }
-  useEffect(() => {
-    void invoke("frontend_ready");
-    void invoke<SavedTarget | null>("get_saved_target").then(saved => saved && setTarget(saved));
-    void refreshLibrary(true); void refreshProcesses();
-    const timer = window.setInterval(() => void refreshProcesses(), 2000);
-    return () => window.clearInterval(timer);
+  const [scanNotice, setScanNotice] = useState<ScanNotice>();
+
+  const showScanNotice = useCallback((snapshot: Snapshot) => {
+    setScanNotice({
+      id: Date.now(),
+      scannedGames: snapshot.games.length,
+      compatibleGames: snapshot.games.filter(game => game.supportState === "supported" && game.compatibility === "supported" && Boolean(game.trainer)).length,
+    });
   }, []);
-  useEffect(() => {
-    let disposed = false;
-    let stopListening: (() => void) | undefined;
-    void listen<ProcessGameAdded>("process-game-added", event => {
-      const { services: fresh, serviceId, processName, executable } = event.payload;
-      servicesRef.current = fresh;
-      setServices(fresh);
-      setTarget({ processName, executable });
-      setView({ kind: "service", serviceId });
-      setSelectedGame(fresh.find(service => service.id === serviceId)?.games.find(game => game.executablePath?.toLowerCase() === executable.toLowerCase()));
-      setMessage(`${processName} was saved to the current service.`);
-    }).then(unlisten => { if (disposed) unlisten(); else stopListening = unlisten; });
-    return () => { disposed = true; stopListening?.(); };
-  }, []);
-  useEffect(() => {
-    if (view.kind !== "service") return;
-    void refreshLibrary(false, view.serviceId);
-    const timer = window.setInterval(() => void refreshLibrary(false, view.serviceId), 5000);
-    return () => window.clearInterval(timer);
-  }, [view.kind, view.kind === "service" ? view.serviceId : undefined]);
-  useEffect(() => {
-    if (!serviceMenu) return;
-    const closeOnPointerDown = (event: PointerEvent) => {
-      if (!(event.target as Element | null)?.closest("[data-service-context-menu]")) setServiceMenu(undefined);
-    };
-    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape") setServiceMenu(undefined); };
-    const close = () => setServiceMenu(undefined);
-    document.addEventListener("pointerdown", closeOnPointerDown);
-    document.addEventListener("keydown", closeOnEscape);
-    window.addEventListener("blur", close);
-    window.addEventListener("resize", close);
-    return () => {
-      document.removeEventListener("pointerdown", closeOnPointerDown);
-      document.removeEventListener("keydown", closeOnEscape);
-      window.removeEventListener("blur", close);
-      window.removeEventListener("resize", close);
-    };
-  }, [serviceMenu]);
-  useEffect(() => {
-    if (!servicePendingDeletion) return;
-    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape") setServicePendingDeletion(undefined); };
-    document.addEventListener("keydown", closeOnEscape);
-    return () => document.removeEventListener("keydown", closeOnEscape);
-  }, [servicePendingDeletion]);
-  useEffect(() => {
-    const missing = services.flatMap(service => service.games).filter(game => game.needsIconUpgrade && !attemptedOnlineIcons.current.has(game.id));
-    if (!missing.length) return;
-    missing.forEach(game => attemptedOnlineIcons.current.add(game.id));
-    setResolvingIcons(current => [...new Set([...current, ...missing.map(game => game.id)])]);
-    void (async () => {
-      for (const game of missing) {
-        try { applyLibrary(await invoke<GameService[]>("resolve_online_game_icon", { gameId: game.id })); }
-        catch { /* A missing online icon must never break the library. */ }
-        finally { setResolvingIcons(current => current.filter(id => id !== game.id)); }
-      }
-    })();
-  }, [services]);
 
-  const currentService = view.kind === "service" ? services.find(service => service.id === view.serviceId) : undefined;
-  const filteredGames = useMemo(() => (currentService?.games ?? []).filter(game => game.displayName.toLowerCase().includes(query.toLowerCase())), [currentService, query]);
-  const activeExecutable = selectedGame?.executablePath ?? target?.executable;
-  const activeName = selectedGame?.executableName ?? target?.processName;
-  const matches = processes.filter(process => activeExecutable && process.executable ? process.executable.toLowerCase() === activeExecutable.toLowerCase() : !!activeName && process.name.toLowerCase() === activeName.toLowerCase());
-
-  async function browseFolder() { const path = await open({ directory: true, multiple: false, title: "Choose the service's main game library folder" }); if (typeof path === "string") setServicePath(path); }
-  async function chooseIcon(title: string) { const path = await open({ multiple: false, title, filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "ico"] }] }); return typeof path === "string" ? path : undefined; }
-  async function chooseGameIcon(game: LibraryGame) { const path = await chooseIcon(`Choose an icon for ${game.displayName}`); if (!path) return; try { applyLibrary(await invoke<GameService[]>("set_custom_game_icon", { gameId: game.id, sourcePath: path })); } catch (error) { setMessage(String(error)); } }
-  async function resetGameIcon(game: LibraryGame) { try { attemptedOnlineIcons.current.delete(game.id); applyLibrary(await invoke<GameService[]>("reset_game_icon", { gameId: game.id })); } catch (error) { setMessage(String(error)); } }
-  async function retryGameIcon(game: LibraryGame) { attemptedOnlineIcons.current.add(game.id); setResolvingIcons(current => [...new Set([...current, game.id])]); try { applyLibrary(await invoke<GameService[]>("retry_game_icon", { gameId: game.id })); } catch (error) { setMessage(String(error)); } finally { setResolvingIcons(current => current.filter(id => id !== game.id)); } }
-  async function chooseServiceIcon(service: GameService) { const path = await chooseIcon(`Choose an icon for ${service.name}`); if (!path) return; try { applyLibrary(await invoke<GameService[]>("set_custom_service_icon", { serviceId: service.id, sourcePath: path })); } catch (error) { setMessage(String(error)); } }
-  async function resetServiceIcon(service: GameService) { try { applyLibrary(await invoke<GameService[]>("reset_service_icon", { serviceId: service.id })); } catch (error) { setMessage(String(error)); } }
-  async function addService(event: React.FormEvent) {
-    event.preventDefault(); setMessage(undefined);
-    try {
-      const fresh = await invoke<GameService[]>("add_game_service", { name: serviceName, mainLibraryPath: servicePath });
-      servicesRef.current = fresh; setServices(fresh); const added = fresh[fresh.length - 1];
-      if (added) { setView({ kind: "service", serviceId: added.id }); setSetupServiceId(added.id); }
-      setServiceName(""); setServicePath("");
-    } catch (error) { setMessage(String(error)); }
-  }
-  async function deleteService(service: GameService) {
+  async function refresh(showNotice = true) {
+    if (scanning && library) return;
+    setScanning(true);
     setMessage(undefined);
     try {
-      const fresh = await invoke<GameService[]>("remove_game_service", { serviceId: service.id });
-      servicesRef.current = fresh; setServices(fresh); setSelectedGame(undefined); setView(fresh[0] ? { kind: "service", serviceId: fresh[0].id } : { kind: "empty" });
-      setServicePendingDeletion(undefined);
-    } catch (error) { setMessage(String(error)); }
-  }
-  function openServiceMenu(event: React.MouseEvent, serviceId: string) {
-    event.preventDefault();
-    const width = 184; const height = 48; const margin = 8;
-    setServiceMenu({
-      serviceId,
-      x: Math.max(margin, Math.min(event.clientX, window.innerWidth - width - margin)),
-      y: Math.max(margin, Math.min(event.clientY, window.innerHeight - height - margin)),
-    });
-  }
-  async function openProcessPicker(serviceId: string) {
-    try { await invoke("open_process_list", { serviceId }); }
-    catch (error) { setMessage(String(error)); }
+      const next = await invoke<Snapshot>("scan_installed_library");
+      setLibrary(next);
+      if (showNotice) showScanNotice(next);
+      setSelected(current => current ? next.games.find(game => game.modXGameId === current.modXGameId) : undefined);
+    } catch (error) {
+      setMessage(String(error));
+    } finally {
+      setScanning(false);
+    }
   }
 
-  return <div className="shell">
-    <aside className="sidebar">
-      <div className="brand"><div className="mark"><Icon name="gamepad"/></div><span>ModX</span></div>
-      <div className="nav-label">MY SERVICES</div>
-      <nav className="provider-nav">
-        {services.map(service => <button key={service.id} className={view.kind === "service" && view.serviceId === service.id ? "active" : ""} onContextMenu={event => openServiceMenu(event, service.id)} onClick={() => { setServiceMenu(undefined); setView({ kind: "service", serviceId: service.id }); setSelectedGame(undefined); }}><span className="provider-icon">{service.iconDataUrl ? <img src={service.iconDataUrl} alt="" onLoad={event => diagnoseRenderedIcon(event, `service-sidebar:${service.name}`)}/> : <Icon name="games" size={15}/>}</span><span className="nav-name">{service.name}</span><b>{service.games.length}</b></button>)}
-        <button className="add-service-nav" onClick={() => { setSetupServiceId(undefined); setAddOpen(true); }}><Icon name="plus"/><span>Add Service</span></button>
-      </nav>
-      <div className="side-spacer"/><button className="settings"><span>Settings</span></button>
+  async function refreshCatalogue(showProgress: boolean, showNotice = showProgress) {
+    if (showProgress) {
+      setScanning(true);
+      setMessage(undefined);
+    }
+    try {
+      const result = await invoke<CatalogueRefresh>("refresh_catalogue_and_library");
+      setLibrary(result.snapshot);
+      window.dispatchEvent(new Event("modx-artwork-refreshed"));
+      if (showNotice) showScanNotice(result.snapshot);
+      setSelected(current => current ? result.snapshot.games.find(game => game.modXGameId === current.modXGameId) : undefined);
+      if (showProgress) setMessage(result.updated ? "The Mod X catalogue and library were updated." : "Library refreshed using the current Mod X catalogue.");
+    } catch (error) {
+      if (showProgress) setMessage(String(error));
+    } finally {
+      if (showProgress) setScanning(false);
+    }
+  }
+
+  useEffect(() => {
+    void invoke("frontend_ready");
+    void invoke<string[]>("get_recent_games").then(setRecentIds).catch(error => setMessage(String(error)));
+    void invoke<string[]>("get_hidden_games")
+      .then(ids => setHiddenIds(new Set(ids)))
+      .catch(error => setMessage(String(error)))
+      .finally(() => setHiddenReady(true));
+    void refresh(false).then(() => refreshCatalogue(false, true));
+  }, []);
+  useEffect(() => {
+    if (!scanNotice) return;
+    const timer = window.setTimeout(() => setScanNotice(current => current?.id === scanNotice.id ? undefined : current), 10000);
+    return () => window.clearTimeout(timer);
+  }, [scanNotice]);
+  useEffect(() => {
+    if (!contextMenu && !toolsMenu) return;
+    const close = () => { setContextMenu(undefined); setToolsMenu(undefined); };
+    const keydown = (event: KeyboardEvent) => { if (event.key === "Escape") close(); };
+    window.addEventListener("click", close);
+    window.addEventListener("resize", close);
+    window.addEventListener("keydown", keydown);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("keydown", keydown);
+    };
+  }, [contextMenu, toolsMenu]);
+
+  const visibleLibrary = useMemo(() => library?.games.filter(game => !hiddenIds.has(game.modXGameId)) ?? [], [library, hiddenIds]);
+  const games = useMemo(() => visibleLibrary.filter(game => game.title.toLowerCase().includes(query.toLowerCase())), [visibleLibrary, query]);
+  useEffect(() => {
+    const unlisten = listen<string>("overlay-error", e => setMessage(e.payload));
+    void invoke("overlay_config").catch(e => setMessage(String(e)));
+    return () => { void unlisten.then(stop => stop()); };
+  }, []);
+  const unsupportedGames = useMemo(() => visibleLibrary.filter(game => game.supportState === "unsupported"), [visibleLibrary]);
+  const hiddenGames = useMemo(() => library?.games.filter(game => hiddenIds.has(game.modXGameId)) ?? [], [library, hiddenIds]);
+
+  async function hide(gameIds: string[]) {
+    try {
+      const stored = await invoke<string[]>("hide_games", { gameIds });
+      setHiddenIds(new Set(stored));
+      setSelected(current => current && stored.includes(current.modXGameId) ? undefined : current);
+      setMessage(`${gameIds.length} unsupported game${gameIds.length === 1 ? "" : "s"} hidden from the library.`);
+      return true;
+    } catch (error) {
+      setMessage(`Could not hide the selected game${gameIds.length === 1 ? "" : "s"}: ${String(error)}`);
+      return false;
+    }
+  }
+
+  async function restore(gameId: string) {
+    try {
+      setHiddenIds(new Set(await invoke<string[]>("restore_hidden_game", { gameId })));
+      setMessage("Game restored to the library.");
+    } catch (error) {
+      setMessage(`Could not restore the game: ${String(error)}`);
+    }
+  }
+
+  async function restoreAll() {
+    try {
+      setHiddenIds(new Set(await invoke<string[]>("restore_all_hidden_games")));
+      setRestoreAllOpen(false);
+      setMessage("All hidden games were restored to the library.");
+    } catch (error) {
+      setMessage(`Could not restore hidden games: ${String(error)}`);
+    }
+  }
+
+  function openBulk() {
+    setContextMenu(undefined);
+    setBulkSelection(new Set());
+    setBulkOpen(true);
+  }
+
+  function openGameContext(event: React.MouseEvent, game: Game) {
+    event.preventDefault();
+    event.stopPropagation();
+    setToolsMenu(undefined);
+    if (game.supportState !== "unsupported") {
+      setContextMenu(undefined);
+      return;
+    }
+    setContextMenu({
+      game,
+      x: Math.min(event.clientX, window.innerWidth - 215),
+      y: Math.min(event.clientY, window.innerHeight - 100),
+    });
+  }
+
+  function openLibraryTools(event: React.MouseEvent) {
+    event.preventDefault();
+    setContextMenu(undefined);
+    setToolsMenu({
+      x: Math.min(event.clientX, window.innerWidth - 430),
+      y: Math.min(event.clientY, window.innerHeight - 90),
+      expanded: false,
+    });
+  }
+
+  async function addManual() {
+    const path = await open({ multiple: false, directory: false, title: "Choose a game file" });
+    if (typeof path !== "string") return;
+    setScanning(true);
+    try {
+      const next = await invoke<Snapshot>("add_manual_installed_game", { executablePath: path });
+      setLibrary(next);
+      showScanNotice(next);
+      setMessage("Game added. Mod X also refreshed the automatic library.");
+    } catch (error) {
+      setMessage(String(error));
+    } finally {
+      setScanning(false);
+    }
+  }
+
+  async function refreshArtwork() {
+    setScanning(true);
+    try {
+      const next = await invoke<Snapshot>("refresh_game_artwork");
+      setLibrary(next);
+      window.dispatchEvent(new Event("modx-artwork-refreshed"));
+      setSelected(current => current ? next.games.find(game => game.modXGameId === current.modXGameId) : undefined);
+      setMessage("Official storefront artwork was refreshed.");
+    } catch (error) {
+      setMessage(String(error));
+    } finally {
+      setScanning(false);
+    }
+  }
+
+  async function chooseCover(game: Game) {
+    const path = await open({ multiple: false, directory: false, title: "Choose a portrait cover", filters: [{ name: "Images", extensions: ["jpg", "jpeg", "png", "webp"] }] });
+    if (typeof path !== "string") return;
+    setScanning(true);
+    try {
+      const next = await invoke<Snapshot>("set_library_cover", { gameId: game.modXGameId, imagePath: path });
+      setLibrary(next);
+      setSelected(next.games.find(item => item.modXGameId === game.modXGameId));
+      window.dispatchEvent(new Event("modx-artwork-refreshed"));
+    } catch (error) { setMessage(String(error)); }
+    finally { setScanning(false); }
+  }
+
+  async function launch(game: Game) {
+    const target = launchTarget(game);
+    if (!target) {
+      setMessage("No launch target is available for this installation.");
+      return;
+    }
+    try {
+      setRecentIds(await invoke<string[]>("launch_detected_installation", { installationId: target.id }));
+    } catch (error) {
+      setMessage(String(error));
+    }
+  }
+
+  if (!library || !hiddenReady || !theme.ready || !locale.ready) return <div className="scan-screen">{updater.prompt}<img src={modxIcon} /><div className="scan-spinner" /><h1>Scanning installed games…</h1><p>Checking launcher manifests, registries and Windows packages.</p></div>;
+
+  return <div className="auto-shell">
+    {updater.prompt}
+    {page === "library" && <LibraryDrops gameId={selected?.modXGameId} />}
+    <aside className="auto-sidebar">
+      <div className="brand"><div className="mark"><img src={modxIcon} /></div><span>Mod X</span></div>
+      <div className="nav-label">LIBRARY</div>
+      <nav><button className={page === "library" && !selected ? "active" : ""} onClick={() => { setPage("library"); setSelected(undefined); }}><span>Games</span><b>{visibleLibrary.length}</b></button></nav>
+
+      <QuickLaunch history={recentIds} games={visibleLibrary} launch={launch} />
+      <div className="settings-standalone">
+        <div className="nav-label">SETTINGS</div>
+        <nav><button className={page === "settings" ? "active" : ""} onClick={() => { setPage("settings"); setSelected(undefined); }}><span>Settings</span></button></nav>
+      </div>
     </aside>
-    <main>
-      {message && <div className="global-message" onClick={() => setMessage(undefined)}>{message}</div>}
-      {view.kind === "service" && <><header className="topbar"><div><span>GAME SERVICE</span><strong>{currentService?.name}</strong></div><div className="top-actions"><button className="add-game-button" onClick={() => currentService && openProcessPicker(currentService.id)}>Add Game</button></div></header>{selectedGame ? <GameWorkspace game={selectedGame} running={matches} resolvingIcon={resolvingIcons.includes(selectedGame.id)} onBack={() => setSelectedGame(undefined)} onLaunch={() => invoke("launch_game", { gameId: selectedGame.id }).catch(error => setMessage(String(error)))} onChooseIcon={() => void chooseGameIcon(selectedGame)} onResetIcon={() => void resetGameIcon(selectedGame)} onRetryIcon={() => void retryGameIcon(selectedGame)}/> : <section className="library-page"><div className="library-heading"><div className="large-provider">{currentService?.iconDataUrl ? <img src={currentService.iconDataUrl} alt="" onLoad={event => diagnoseRenderedIcon(event, `service-header:${currentService.name}`)}/> : <Icon name="games" size={30}/>}</div><div><span>MAIN LIBRARY</span><h1>{currentService?.name}</h1><p title={currentService?.mainLibraryPath}>{currentService?.mainLibraryPath}</p>{currentService && (!currentService.iconDataUrl ? <button className="inline-action" onClick={() => void chooseServiceIcon(currentService)}>Choose service icon</button> : currentService.hasCustomIcon ? <button className="inline-action" onClick={() => void resetServiceIcon(currentService)}>Use automatic service icon</button> : null)}</div></div>{currentService?.scanError && <div className="notice">{currentService.scanError}</div>}<label className="library-search"><Icon name="search"/><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search games"/><kbd>{filteredGames.length}</kbd></label><div className="game-grid">{filteredGames.map(game => <button className="game-card" key={game.id} onClick={() => setSelectedGame(game)}><div className={`game-art ${!game.iconDataUrl ? "missing" : ""}`}>{game.iconDataUrl ? <img src={game.iconDataUrl} alt="" onLoad={event => diagnoseRenderedIcon(event, `game-card:${game.displayName}`)}/> : resolvingIcons.includes(game.id) ? <span className="icon-loader" aria-label="Finding icon"/> : <span className="no-icon">No icon<br/>found</span>}</div><span><strong>{game.displayName}</strong><small>{game.executableName ?? "Executable not identified"}</small></span><Icon name="chevron"/></button>)}</div>{!loading && !filteredGames.length && <div className="empty-library"><Icon name="games" size={31}/><h2>{query ? "No matching games" : "No games found"}</h2><p>ModX reads the immediate game folders inside this service's main library location. Use Add Game for an installation stored somewhere else.</p></div>}</section>}</>}
-      {view.kind === "empty" && <section className="empty-app"><Icon name="gamepad" size={34}/><h1>Add your first game service</h1><p>Choose the main folder that contains that service's installed game folders.</p><button className="secondary-button" onClick={() => { setSetupServiceId(undefined); setAddOpen(true); }}><Icon name="plus"/> Add Service</button></section>}
+    <main className="auto-main">
+      {message && <div className="global-message"><span>{message}</span><button onClick={() => setMessage(undefined)}>×</button></div>}
+      {scanNotice && <div className="scan-notification" role="status" aria-live="polite">
+        <span className="scan-notification-icon">✓</span>
+        <span><strong>Game scan complete</strong><small>{scanNotice.scannedGames} game{scanNotice.scannedGames === 1 ? "" : "s"} scanned · {scanNotice.compatibleGames} compatible with Mod X</small></span>
+        <button aria-label="Dismiss scan notification" onClick={() => setScanNotice(undefined)}>×</button>
+      </div>}
+      {page === "settings"
+        ? <SettingsPage games={hiddenGames} hiddenCount={hiddenIds.size} onRestore={gameId => void restore(gameId)} onRestoreAll={() => setRestoreAllOpen(true)} renderArtwork={game => <GameArtwork path={game.coverPath} title={game.title} />} sourceLabel={gameSources} statusLabel={supportLabel} theme={theme.preference} onThemeChange={async preference => { try { await theme.changeTheme(preference); } catch (error) { setMessage(`Could not save the theme: ${String(error)}`); } }} locale={locale} version={updater.version} />
+        : selected
+        ? <Details key={selected.modXGameId} game={selected} enabled={enabled[selected.modXGameId] ?? {}} setEnabled={value => setEnabled(current => ({...current, [selected.modXGameId]: value}))} onBack={() => { setSelected(undefined);  }} onLaunch={() => void launch(selected)} onRefreshArtwork={() => void refreshArtwork()} onChooseCover={() => void chooseCover(selected)} refreshing={scanning} />
+        : <>
+          <header className="topbar"><div><span>MOD X LIBRARY</span><strong>Games</strong></div><div className="library-header-actions"><button className="refresh-button" disabled={scanning} onClick={() => void refreshCatalogue(true)}>{scanning ? "Scanning…" : "Refresh library"}</button><button className="refresh-button" disabled={scanning} onClick={() => void addManual()}>Add game</button></div></header>
+          <section className="auto-library" onContextMenu={openLibraryTools}>
+            <div className="library-summary"><div><h1>Your games are ready</h1><p>{visibleLibrary.length} games shown{hiddenIds.size ? ` · ${hiddenIds.size} hidden` : ""}</p></div></div>
+            <label className="library-search"><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search installed games" /><kbd>{games.length}</kbd></label>
+            {games.length
+              ? <div className="cover-grid">{games.map(game => <button className="cover-card" onContextMenu={event => openGameContext(event, game)} onClick={() => setSelected(game)} key={game.modXGameId}>
+                <div className="cover-art"><GameArtwork path={game.coverPath} title={game.title} /><em className={`support-dot ${game.compatibility}`} /></div>
+                <strong>{game.title}</strong>
+                <span className="card-source">{gameSources(game)}</span>
+                <small>{supportLabel(game)}</small>
+              </button>)}</div>
+              : <div className="empty-library"><h2>{query ? "No matching games" : "No installed games detected"}</h2><p>Mod X scanned the configured launchers automatically. Use Refresh after installing a game, or add an executable manually as a fallback.</p></div>}
+          </section>
+        </>}
     </main>
-    {serviceMenu && <div className="service-context-menu" data-service-context-menu role="menu" style={{ left: serviceMenu.x, top: serviceMenu.y }}><button role="menuitem" onClick={() => { const service = services.find(item => item.id === serviceMenu.serviceId); setServiceMenu(undefined); if (service) setServicePendingDeletion(service); }}><Icon name="trash" size={16}/><span>Delete service</span></button></div>}
-    {servicePendingDeletion && <div className="modal-backdrop" onMouseDown={event => event.target === event.currentTarget && setServicePendingDeletion(undefined)}><section className="confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="delete-service-title" aria-describedby="delete-service-description"><div className="confirm-icon"><Icon name="trash" size={20}/></div><h2 id="delete-service-title">Delete service?</h2><p id="delete-service-description">This will remove <strong>{servicePendingDeletion.name}</strong> from ModX. Your installed games will not be deleted.</p><div className="confirm-actions"><button autoFocus className="cancel-confirm" onClick={() => setServicePendingDeletion(undefined)}>Cancel</button><button className="delete-confirm" onClick={() => void deleteService(servicePendingDeletion)}>Delete</button></div></section></div>}
-    {addOpen && <div className="modal-backdrop">{setupServiceId ? <section className="small-modal service-complete"><header><div><span>SERVICE ADDED</span><h2>{services.find(service => service.id === setupServiceId)?.name}</h2></div><button type="button" onClick={() => { setAddOpen(false); setSetupServiceId(undefined); }}><Icon name="close"/></button></header><div className="setup-summary"><Icon name="check"/><div><strong>Main library added</strong><small>{services.find(service => service.id === setupServiceId)?.mainLibraryPath}</small></div></div><p>Games in the main library have been scanned. If this service has a game installed somewhere else, launch it and add its running process now.</p><button className="secondary-button setup-action" onClick={() => { const id = setupServiceId; setAddOpen(false); setSetupServiceId(undefined); openProcessPicker(id); }}><Icon name="process"/> Add an out-of-library game</button><button className="finish-button" onClick={() => { setAddOpen(false); setSetupServiceId(undefined); }}>Finish</button></section> : <form className="small-modal" onSubmit={event => void addService(event)}><header><div><span>NEW SERVICE</span><h2>Add Service</h2></div><button type="button" onClick={() => setAddOpen(false)}><Icon name="close"/></button></header><label>Service name<input autoFocus value={serviceName} onChange={event => setServiceName(event.target.value)} placeholder="Example: My Main Launcher" maxLength={80}/></label><label>Main game library location<div className="path-row"><input value={servicePath} onChange={event => setServicePath(event.target.value)} placeholder="D:\Games\MainLibrary"/><button type="button" onClick={() => void browseFolder()}><Icon name="folder"/> Browse</button></div><small>Select the folder that directly contains this service's individual game folders.</small></label><button className="secondary-button modal-submit" disabled={!serviceName.trim() || !servicePath.trim()}>Add Service</button></form>}</div>}
+    {contextMenu && <div className="game-context-menu" style={{ left: contextMenu.x, top: contextMenu.y }} onClick={event => event.stopPropagation()}>
+      <button onClick={() => { const id = contextMenu.game.modXGameId; setContextMenu(undefined); void hide([id]); }}>Hide from library</button>
+      <button onClick={openBulk}>Select multiple to hide…</button>
+    </div>}
+    {toolsMenu && <div className="game-context-menu library-tools-menu" style={{ left: toolsMenu.x, top: toolsMenu.y }} onClick={event => event.stopPropagation()}>
+      <button className="more-tools-trigger" onClick={() => setToolsMenu(current => current ? { ...current, expanded: !current.expanded } : current)}><span>More Tools</span><b>›</b></button>
+      {toolsMenu.expanded && <div className="library-tools-submenu"><button onClick={() => { setToolsMenu(undefined); void addManual(); }}>Add Game Manually</button></div>}
+    </div>}
+    {bulkOpen && <div className="modal-backdrop" onMouseDown={() => setBulkOpen(false)}>
+      <section className="unsupported-modal" onMouseDown={event => event.stopPropagation()}>
+        <header><div><span>LIBRARY VISIBILITY</span><h2>Manage unsupported games</h2><p>Select the unsupported titles you want to hide, then click Apply.</p></div><button aria-label="Close" onClick={() => setBulkOpen(false)}>×</button></header>
+        <div className="bulk-toolbar"><button onClick={() => setBulkSelection(new Set(unsupportedGames.map(game => game.modXGameId)))}>Select all unsupported</button><button onClick={() => setBulkSelection(new Set())}>Clear</button><span>{bulkSelection.size} selected</span></div>
+        <div className="unsupported-list">{unsupportedGames.map(game => <label className={bulkSelection.has(game.modXGameId) ? "selected" : ""} key={game.modXGameId}>
+          <input type="checkbox" checked={bulkSelection.has(game.modXGameId)} onChange={() => setBulkSelection(current => { const next = new Set(current); if (next.has(game.modXGameId)) next.delete(game.modXGameId); else next.add(game.modXGameId); return next; })} />
+          <div className="bulk-cover"><GameArtwork path={game.coverPath} title={game.title} /></div><span><strong>{game.title}</strong><small>{gameSources(game)} · {supportLabel(game)}</small></span>
+        </label>)}</div>
+        <footer><button onClick={() => setBulkOpen(false)}>Cancel</button><button className="apply-hide" disabled={bulkSelection.size === 0} onClick={() => void hide([...bulkSelection]).then(success => { if (success) setBulkOpen(false); })}>Apply</button></footer>
+      </section>
+    </div>}
+    {restoreAllOpen && <div className="modal-backdrop" onMouseDown={() => setRestoreAllOpen(false)}><section className="restore-confirm" onMouseDown={event => event.stopPropagation()}><h2>Restore all hidden games?</h2><p>Every hidden game will return to the main library. Its Mod X support status will not change.</p><footer><button onClick={() => setRestoreAllOpen(false)}>Cancel</button><button onClick={() => void restoreAll()}>Restore All</button></footer></section></div>}
   </div>;
 }
 
-function GameWorkspace({ game, resolvingIcon, onBack, onLaunch }: { game: LibraryGame; running: RunningProcess[]; resolvingIcon: boolean; onBack: () => void; onLaunch: () => void; onChooseIcon: () => void; onResetIcon: () => void; onRetryIcon: () => void }) {
-  return <div className="workspace"><button className="back-button" onClick={onBack}>← Back to games</button><section className="target-card"><div className={`process-logo ${!game.iconDataUrl ? "missing" : ""}`}>{game.iconDataUrl ? <img src={game.iconDataUrl} alt="" onLoad={event => diagnoseRenderedIcon(event, `game-detail:${game.displayName}`)}/> : resolvingIcon ? <span className="icon-loader" aria-label="Finding icon"/> : <span className="no-icon">No icon<br/>found</span>}</div><div className="target-name"><span>GAME</span><h1>{game.displayName}</h1><p title={game.installPath}>{game.installPath}</p></div>{game.executablePath && <button className="launch-button" onClick={onLaunch}>Launch</button>}</section><div className="workspace-grid"><section className="tables-card"><header><div><h2>Available cheat tables</h2><p>Community tables associated with this game will appear here.</p></div></header><div className="no-tables"><div>CT</div><h3>No compatible table found</h3><p>The ModX catalogue has not returned a table for this game yet.</p></div></section></div></div>;
+function EmulatorCheats({ gameId }: { gameId: string }) {
+  const [cheats, setCheats] = useState<EmulatorCheat[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string>();
+  const [downloading, setDownloading] = useState<string>();
+  const [message, setMessage] = useState<string>();
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true); setError(undefined); setCheats([]);
+    void invoke<{ cheats?: EmulatorCheat[] }>("find_emulator_cheats", { gameId })
+      .then(result => { if (active) setCheats(result.cheats ?? []); })
+      .catch(reason => { if (active) setError(String(reason).toLowerCase().includes("not found") ? "The Emulators catalog service needs its API update before this game ID can be checked." : String(reason)); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [gameId]);
+
+  async function download(cheat: EmulatorCheat) {
+    setDownloading(cheat.id); setError(undefined); setMessage(undefined);
+    try {
+      const path = await invoke<string>("download_emulator_cheat", { gameId, cheatId: cheat.id, filename: cheat.filename, expectedSha256: cheat.sha256 });
+      setMessage(`JSON cheat saved to ${path}`);
+    } catch (reason) { setError(String(reason)); }
+    finally { setDownloading(undefined); }
+  }
+
+  return <section className="emulator-cheats">
+    <header><div><span>SEPARATE CATALOG · JSON</span><h2>Emulator cheats</h2><p>Matched using game ID <code>{gameId}</code></p></div><span>{loading ? "Checking…" : `${cheats.length} available`}</span></header>
+    {error && <p className="emulator-cheat-message error" role="alert">{error}</p>}
+    {message && <p className="emulator-cheat-message" role="status">{message}</p>}
+    {loading && <div className="emulator-cheat-empty">Checking the emulator catalog for this game ID…</div>}
+    {!loading && !error && !cheats.length && <div className="emulator-cheat-empty">No emulator JSON cheats are published for this game ID yet.</div>}
+    {cheats.map(cheat => <article className="emulator-cheat-card" key={cheat.id}><div><strong>{cheat.title}</strong><small>{cheat.platform} · {cheat.emulator} · {cheat.version}</small><span>{cheat.cheatCount} cheats · {(cheat.fileSize / 1024).toFixed(1)} KB · {cheat.filename}</span></div><button disabled={downloading === cheat.id} onClick={() => void download(cheat)}>{downloading === cheat.id ? "Downloading…" : "Download JSON"}</button></article>)}
+  </section>;
+}
+
+export function Details({ game, enabled, setEnabled, onBack, onLaunch, onRefreshArtwork, onChooseCover, refreshing }: { game: Game; enabled: Record<string, boolean>; setEnabled: (value: Record<string, boolean>) => void; onBack: () => void; onLaunch: () => void; onRefreshArtwork: () => void; onChooseCover: () => void; refreshing: boolean }) {
+  const [community, setCommunity] = useState(false);
+  const installation = game.installations[0];
+  const supported = game.compatibility === "supported";
+  const watchDogs = supported && game.trainer?.gameId === "watch-dogs";
+  const hero = useArtworkUrl(game.heroPath);
+  return <div className="detail-page">
+    <button className="back-button" onClick={onBack}>← Back to library</button>
+    <section className="hero" style={hero.url ? { backgroundImage: `linear-gradient(90deg,rgba(9,11,15,.97),rgba(9,11,15,.35)),url(${hero.url})` } : undefined}>
+      <div className="detail-cover"><GameArtwork path={game.coverPath} title={game.title} /></div>
+      <div className="detail-copy"><span>{gameSources(game)}</span><h1>{game.title}</h1><p>Version: {installation.gameVersion ?? "Unknown"} · {game.installations.length} installation{game.installations.length === 1 ? "" : "s"}</p><div className={`compatibility ${game.supportState}`}>{supportLabel(game)}</div></div>
+      <div className="hero-actions"><button className="artwork-button" disabled={refreshing} onClick={onChooseCover}>Choose cover</button><button className="artwork-button" disabled={refreshing} onClick={onRefreshArtwork}>{refreshing ? "Refreshing…" : "Refresh artwork"}</button><button className="play-button" onClick={onLaunch}>Play</button></div>
+    </section>
+      <div className="game-choices" role="group" aria-label="Cheat source">
+        <button aria-pressed={!community} onClick={() => setCommunity(false)}>Mod X</button>
+        <button aria-pressed={community} onClick={() => setCommunity(true)}>Community</button>
+      </div>
+      {community ? <GameCommunity gameId={game.modXGameId} title={game.title} openBuiltIn={watchDogs ? () => setCommunity(false) : undefined} /> : <>
+      {isEmulatorGame(game) && <EmulatorCheats gameId={game.identifiers.custom ?? game.modXGameId.split(":").slice(1).join(":")} />}
+      {watchDogs ? <WatchDogs /> : <section className="trainer-panel"><header><div><h2>Mod X cheats</h2><p>{game.trainer ? `Trainer ${game.trainer.trainerVersion}` : game.catalogueGameId ? "Official Mod X catalogue record" : "Built-in cheats tested by Mod X"}</p></div>{installation.modFrameworks.length > 0 && <span className="frameworks">{installation.modFrameworks.join(" · ")}</span>}</header>{supported && game.trainer?.features.length ? <CheatList layout={{ groups: [{ label: "", controls: game.trainer.features.map(f => ({ kind: "toggle", binding: f.id, label: f.name, hotkey: f.defaultHotkey ?? f.type })) }] }} switches={enabled} change={setEnabled} /> : <div className="trainer-empty"><h3>{game.trainer ? supportLabel(game) : "No built-in cheats available"}</h3><p>{game.trainer || game.supportState === "unsupported" ? supportDetail(game) : "No tested Mod X cheats have been added for this game yet."}</p></div>}</section>}
+      </>}
+      <section className="installations"><h2>Installations</h2>{game.installations.map(item => <div key={item.id}><span className="installation-source"><strong>{sourceName[item.source] ?? item.source}</strong><small>Game location</small></span><code title={item.installDirectory || item.launchUri}>{item.installDirectory || item.launchUri || "Location unavailable"}</code><b>{item.installed ? "Installed" : "Unavailable"}</b></div>)}</section>
+  </div>;
 }

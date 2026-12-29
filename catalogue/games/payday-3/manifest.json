@@ -1,0 +1,10 @@
+{
+  "gameId": "payday-3",
+  "name": "PAYDAY 3",
+  "identifiers": { "steam": "1272080" },
+  "executables": ["PAYDAY3Client-Win64-Shipping.exe"],
+  "support": { "state": "no_trainer", "reason": "trainer_not_available" },
+  "distributions": { "steam": { "supported": true, "reason": null } },
+  "trainers": [],
+  "engine": null
+}

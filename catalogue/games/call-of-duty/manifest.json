@@ -1,0 +1,10 @@
+{
+  "gameId": "call-of-duty",
+  "name": "Call of Duty",
+  "identifiers": {},
+  "executables": ["cod.exe"],
+  "support": { "state": "no_trainer", "reason": "trainer_not_available" },
+  "distributions": {},
+  "trainers": [],
+  "engine": null
+}

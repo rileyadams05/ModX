@@ -4,10 +4,14 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import App from "./App";
 import ProcessListWindow from "./ProcessListWindow";
 
+import { TrainerOverlay } from "./TrainerOverlay";
+
+const overlay = getCurrentWindow().label === "trainer-overlay";
+if (overlay) document.documentElement.classList.add("modx-overlay");
 const isProcessList = getCurrentWindow().label === "process-list";
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    {isProcessList ? <ProcessListWindow /> : <App />}
+    {overlay ? <TrainerOverlay /> : isProcessList ? <ProcessListWindow /> : <App />}
   </React.StrictMode>,
 );

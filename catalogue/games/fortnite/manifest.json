@@ -1,0 +1,10 @@
+{
+  "gameId": "fortnite",
+  "name": "Fortnite",
+  "identifiers": {},
+  "executables": ["FortniteClient-Win64-Shipping.exe"],
+  "support": { "state": "unsupported", "reason": "online_only" },
+  "distributions": {},
+  "trainers": [],
+  "engine": null
+}

@@ -1,0 +1,10 @@
+{
+  "gameId": "tom-clancy-s-ghost-recon-wildlands",
+  "name": "Tom Clancy's Ghost Recon Wildlands",
+  "identifiers": { "steam": "460930" },
+  "executables": ["GRW.exe"],
+  "support": { "state": "no_trainer", "reason": "trainer_not_available" },
+  "distributions": {},
+  "trainers": [],
+  "engine": null
+}

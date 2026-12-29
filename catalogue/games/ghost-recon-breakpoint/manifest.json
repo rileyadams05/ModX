@@ -1,0 +1,10 @@
+{
+  "gameId": "ghost-recon-breakpoint",
+  "name": "Ghost Recon Breakpoint",
+  "identifiers": {},
+  "executables": ["GRB.exe"],
+  "support": { "state": "no_trainer", "reason": "trainer_not_available" },
+  "distributions": {},
+  "trainers": [],
+  "engine": null
+}

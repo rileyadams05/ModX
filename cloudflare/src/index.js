@@ -29,18 +29,20 @@ export default {
 
       if (request.method === "GET" && path === "/health") {
         response = json({ ok: true, service: "modx-api" });
-      } else if (request.method === "GET" && path === "/steamgriddb/search") {
-        response = await searchSteamGridDb(url, env);
-      } else if (request.method === "GET" && path === "/steamgriddb/icon") {
-        response = await resolveSteamGridDbIcon(url, env);
-      } else if (request.method === "GET" && /^\/steamgriddb\/games\/\d+$/.test(path)) {
-        response = json({ game: await resolveSteamGridDbGame(Number(path.split("/")[3]), env) });
+      } else if (request.method === "GET" && path === "/catalogue/version") {
+        response = await getCatalogueVersion(env);
+      } else if (request.method === "GET" && path === "/catalogue") {
+        response = await getCatalogue(request, env);
       } else if (request.method === "GET" && path === "/games") {
         response = await listGames(url, env);
       } else if (request.method === "GET" && path === "/tables") {
         response = await findTables(url, env);
       } else if (request.method === "GET" && /^\/tables\/[^/]+\/download$/.test(path)) {
         response = await downloadTable(path.split("/")[2], env);
+      } else if (request.method === "GET" && /^\/emulators\/[a-z0-9._-]+$/.test(path)) {
+        response = await findEmulatorCheats(path.split("/")[2], url, env);
+      } else if (request.method === "GET" && /^\/emulators\/[^/]+\/download$/.test(path)) {
+        response = await downloadEmulatorCheat(path.split("/")[2], env);
       } else if (request.method === "POST" && path === "/admin/games") {
         requireAdmin(request, env);
         response = await createGame(request, env);
@@ -50,6 +52,12 @@ export default {
       } else if (request.method === "POST" && path === "/community/submit") {
         requireBridge(request, env);
         response = await submitCommunityTable(request, env);
+      } else if (request.method === "POST" && path === "/community/emulators/submit") {
+        requireBridge(request, env);
+        response = await submitEmulatorCheat(request, env);
+      } else if (request.method === "POST" && path === "/community/catalogue/submit") {
+        requireBridge(request, env);
+        response = await submitCatalogueContribution(request, env);
       } else if (request.method === "GET" && path === "/community/my-tables") {
         requireBridge(request, env);
         response = await listUploaderTables(request, env);
@@ -80,6 +88,83 @@ export default {
     }
   },
 };
+
+async function getCatalogueVersion(env) {
+  const metadata = await env.MODX_DB.prepare(
+    "SELECT schema_version AS schemaVersion, revision, generated_at AS generatedAt FROM official_catalogue_meta WHERE singleton = 1",
+  ).first();
+  if (!metadata) throw new HttpError(503, "Official catalogue is not initialized");
+  return catalogueJson(metadata, metadata.revision);
+}
+
+async function getCatalogue(request, env) {
+  const metadata = await env.MODX_DB.prepare(
+    "SELECT schema_version AS schemaVersion, revision, generated_at AS generatedAt FROM official_catalogue_meta WHERE singleton = 1",
+  ).first();
+  if (!metadata) throw new HttpError(503, "Official catalogue is not initialized");
+  const etag = `"${metadata.revision}"`;
+  if (request.headers.get("If-None-Match") === etag) {
+    return new Response(null, { status: 304, headers: catalogueHeaders(etag) });
+  }
+
+  const [gameRows, identifierRows, executableRows, distributionRows, trainerRows] = await env.MODX_DB.batch([
+    env.MODX_DB.prepare(
+      "SELECT id AS gameId, name, support_state AS supportState, support_reason AS supportReason, engine FROM official_catalogue_games ORDER BY id",
+    ),
+    env.MODX_DB.prepare(
+      "SELECT game_id AS gameId, source, source_game_id AS sourceGameId FROM official_catalogue_identifiers ORDER BY game_id, source",
+    ),
+    env.MODX_DB.prepare(
+      "SELECT game_id AS gameId, executable_name AS executableName FROM official_catalogue_executables ORDER BY game_id, executable_name",
+    ),
+    env.MODX_DB.prepare(
+      "SELECT game_id AS gameId, source, supported, reason FROM official_catalogue_distributions ORDER BY game_id, source",
+    ),
+    env.MODX_DB.prepare(
+      "SELECT game_id AS gameId, definition_json AS definitionJson FROM official_catalogue_trainers ORDER BY game_id, trainer_version",
+    ),
+  ]);
+  const games = new Map(gameRows.results.map((row) => [row.gameId, {
+    gameId: row.gameId,
+    name: row.name,
+    identifiers: {},
+    executables: [],
+    support: { state: row.supportState, reason: row.supportReason },
+    distributions: {},
+    trainers: [],
+    engine: row.engine,
+  }]));
+  for (const row of identifierRows.results) {
+    const game = games.get(row.gameId);
+    if (game) game.identifiers[row.source] = row.sourceGameId;
+  }
+  for (const row of executableRows.results) games.get(row.gameId)?.executables.push(row.executableName);
+  for (const row of distributionRows.results) {
+    const game = games.get(row.gameId);
+    if (game) game.distributions[row.source] = { supported: Boolean(row.supported), reason: row.reason };
+  }
+  for (const row of trainerRows.results) {
+    const game = games.get(row.gameId);
+    if (!game) continue;
+    try { game.trainers.push(JSON.parse(row.definitionJson)); }
+    catch { throw new HttpError(500, `Invalid trainer manifest for ${row.gameId}`); }
+  }
+  return catalogueJson({ ...metadata, games: [...games.values()] }, metadata.revision);
+}
+
+function catalogueHeaders(etag) {
+  return {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "public, max-age=300",
+    "Cloudflare-CDN-Cache-Control": "public, max-age=300",
+    "ETag": `"${etag.replaceAll('"', '')}"`,
+    "X-Content-Type-Options": "nosniff",
+  };
+}
+
+function catalogueJson(value, revision) {
+  return new Response(JSON.stringify(value), { status: 200, headers: catalogueHeaders(revision) });
+}
 
 function stripPrefix(pathname) {
   return pathname.startsWith("/api/modx")
@@ -149,148 +234,17 @@ async function listUploaderTables(request, env) {
   });
 }
 
-async function searchSteamGridDb(url, env) {
-  const query = cleanText(url.searchParams.get("q"), 120);
-  if (!query || query.length < 2) throw new HttpError(400, "Enter at least two characters");
-
-  const searchResponse = await steamGridRequest(
-    `https://www.steamgriddb.com/api/v2/search/autocomplete/${encodeURIComponent(query)}`,
-    env,
-  );
-  const seen = new Set();
-  const results = (Array.isArray(searchResponse.data) ? searchResponse.data : [])
-    .filter((game) => Number.isSafeInteger(game?.id) && game.id > 0 && typeof game.name === "string")
-    .filter((game) => !seen.has(game.id) && seen.add(game.id))
-    .slice(0, 50)
-    .map((game) => ({ id: game.id, name: cleanText(game.name, 160) }));
-  return json({ results });
-}
-
-async function resolveSteamGridDbIcon(url, env) {
-  const query = cleanText(url.searchParams.get("q"), 120);
-  const requestedIconId = positiveInteger(url.searchParams.get("iconId"));
-  if (!query || query.length < 2) throw new HttpError(400, "Enter a game title");
-  console.log(JSON.stringify({ event: "steamgriddb.icon.start", query, apiKeyConfigured: Boolean(env.STEAMGRIDDB_API_KEY), requestedIconId }));
-  const expected = normalize(query);
-  const searchQueries = controlledTitleCandidates(query);
-  const searches = [];
-  for (const candidate of searchQueries) {
-    searches.push(await steamGridRequest(
-      `https://www.steamgriddb.com/api/v2/search/autocomplete/${encodeURIComponent(candidate)}`,
-      env,
-    ));
-  }
-  const games = searches.flatMap((search) => Array.isArray(search.data) ? search.data : [])
-    .filter((game) => Number.isSafeInteger(game?.id) && game.id > 0 && typeof game.name === "string");
-  const uniqueGames = [...new Map(games.map((game) => [game.id, game])).values()];
-  let exactMatches = uniqueGames
-    .filter((game) => normalize(game.name) === expected)
-    .sort((a, b) => Number(Boolean(b.verified)) - Number(Boolean(a.verified)));
-  if (!exactMatches.length && searchQueries.length > 1) {
-    const expectedCore = editionCore(searchQueries[searchQueries.length - 1]);
-    const derivativeMatches = uniqueGames.filter((game) => editionCore(game.name) === expectedCore);
-    if (derivativeMatches.length === 1) exactMatches = derivativeMatches;
-  }
-  if (!exactMatches.length) throw new HttpError(404, "No confident SteamGridDB match was found.");
-
-  const game = exactMatches[0];
-  const icons = await steamGridRequest(
-    `https://www.steamgriddb.com/api/v2/icons/game/${game.id}`,
-    env,
-  );
-  const candidates = (Array.isArray(icons.data) ? icons.data : [])
-    .filter((icon) => Number.isSafeInteger(icon?.id) && icon.id > 0)
-    .filter((icon) => typeof icon?.url === "string" && /^https:\/\/[^/]*steamgriddb\.com\//i.test(icon.url))
-    .filter((icon) => !requestedIconId || icon.id === requestedIconId)
-    .sort((a, b) => {
-      const aLarge = Math.min(Number(a.width) || 0, Number(a.height) || 0) >= 128 ? 1 : 0;
-      const bLarge = Math.min(Number(b.width) || 0, Number(b.height) || 0) >= 128 ? 1 : 0;
-      return bLarge - aLarge || (Number(b.score) || 0) - (Number(a.score) || 0) || (Number(b.upvotes) || 0) - (Number(a.upvotes) || 0);
-    });
-  if (!candidates.length) throw new HttpError(404, "SteamGridDB has no suitable icon for this game.");
-  const selected = candidates[0];
-  console.log(JSON.stringify({ event: "steamgriddb.icon.resolved", query, searchQueries, searchResultCount: uniqueGames.length, gameId: game.id, iconCount: Array.isArray(icons.data) ? icons.data.length : 0, selectedIconId: selected.id, width: selected.width, height: selected.height }));
-  return json({
-    apiConfigured: true,
-    searchResultCount: uniqueGames.length,
-    iconCount: Array.isArray(icons.data) ? icons.data.length : 0,
-    game: { id: game.id, name: cleanText(game.name, 160) },
-    icon: { id: selected.id, url: selected.url, width: Number(selected.width) || 0, height: Number(selected.height) || 0 },
-  });
-}
-
-function editionCore(value) {
-  const ignored = new Set(["resynced", "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"]);
-  return String(value || "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim()
-    .split(/\s+/)
-    .filter((part) => part && !ignored.has(part))
-    .join("");
-}
-
-function controlledTitleCandidates(value) {
-  const exact = cleanText(value, 120);
-  const normalized = exact.replace(/(?:\s+[-–—]?\s*)(resynced|modded|copy|backup|custom|old)(?:\s*\(\d+\))?$/i, "").trim();
-  return normalized && normalize(normalized) !== normalize(exact) ? [exact, normalized] : [exact];
-}
-
-async function steamGridRequest(target, env) {
-  if (!env.STEAMGRIDDB_API_KEY) {
-    console.error(JSON.stringify({ event: "steamgriddb.request.blocked", apiKeyConfigured: false }));
-    throw new HttpError(503, "SteamGridDB API key is not configured");
-  }
-  let response;
-  try {
-    response = await fetch(target, {
-      headers: {
-        Authorization: `Bearer ${env.STEAMGRIDDB_API_KEY}`,
-        Accept: "application/json",
-      },
-      signal: AbortSignal.timeout(8000),
-    });
-  } catch (error) {
-    console.error("SteamGridDB request failed", { name: error?.name, message: error?.message });
-    throw new HttpError(502, "Unable to search games right now. Try again.");
-  }
-  if (!response.ok) {
-    console.error(JSON.stringify({ event: "steamgriddb.request.error", apiKeyConfigured: true, status: response.status }));
-    if (response.status === 401 || response.status === 403) throw new HttpError(502, "SteamGridDB authentication failed");
-    if (response.status === 404) throw new HttpError(404, "The selected game was not found.");
-    throw new HttpError(response.status === 429 ? 429 : 502, "Unable to search games right now. Try again.");
-  }
-  const payload = await response.json().catch(() => null);
-  if (!payload || payload.success === false) throw new HttpError(502, "Unable to search games right now. Try again.");
-  return payload;
-}
-
-function positiveInteger(value) {
-  const parsed = Number(value);
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
-}
-
-async function resolveSteamGridDbGame(gameId, env) {
-  if (!Number.isSafeInteger(gameId) || gameId <= 0) throw new HttpError(400, "Select a valid game.");
-  const response = await steamGridRequest(`https://www.steamgriddb.com/api/v2/games/id/${gameId}`, env);
-  const game = response.data;
-  if (!game || game.id !== gameId || typeof game.name !== "string") throw new HttpError(400, "The selected game could not be verified.");
-  return { id: game.id, name: cleanText(game.name, 160) };
-}
-
 async function listGames(url, env) {
   const query = cleanText(url.searchParams.get("q"), 120);
   const statement = query
     ? env.MODX_DB.prepare(
-        `SELECT g.id, g.title, g.steamgriddb_id AS steamGridDbId, g.artwork_url AS artworkUrl,
-                GROUP_CONCAT(ge.executable_name, '|') AS executables
+        `SELECT g.id, g.title, GROUP_CONCAT(ge.executable_name, '|') AS executables
          FROM games g LEFT JOIN game_executables ge ON ge.game_id = g.id
          WHERE g.normalized_title LIKE ?1
          GROUP BY g.id ORDER BY g.title LIMIT 50`,
       ).bind(`%${normalize(query)}%`)
     : env.MODX_DB.prepare(
-        `SELECT g.id, g.title, g.steamgriddb_id AS steamGridDbId, g.artwork_url AS artworkUrl,
-                GROUP_CONCAT(ge.executable_name, '|') AS executables
+        `SELECT g.id, g.title, GROUP_CONCAT(ge.executable_name, '|') AS executables
          FROM games g LEFT JOIN game_executables ge ON ge.game_id = g.id
          GROUP BY g.id ORDER BY g.title LIMIT 100`,
       );
@@ -300,9 +254,8 @@ async function listGames(url, env) {
 
 async function findTables(url, env) {
   const executable = normalizeExecutable(url.searchParams.get("executable"));
-  const steamGridDbId = positiveInteger(url.searchParams.get("steamGridDbId"));
   const platform = cleanText(url.searchParams.get("platform"), 20) || "windows";
-  if (!executable && !steamGridDbId) throw new HttpError(400, "executable or steamGridDbId is required");
+  if (!executable) throw new HttpError(400, "executable is required");
   if (!PLATFORM_IDS.has(platform)) throw new HttpError(400, "Select a valid platform");
 
   const projection =
@@ -314,33 +267,19 @@ async function findTables(url, env) {
             tr.future_service_support AS futureServiceSupport,
             tr.maintenance_policy AS maintenancePolicy,
             tr.community_readme_download_url AS communityReadmeDownloadUrl,
-            tr.created_at AS createdAt, g.id AS gameId, g.title AS gameTitle,
-            g.artwork_url AS artworkUrl
+            tr.created_at AS createdAt, g.id AS gameId, g.title AS gameTitle
      FROM table_releases tr
      JOIN games g ON g.id = tr.game_id`;
-  const statement = executable
-    ? env.MODX_DB.prepare(
-        `${projection}
-         JOIN table_release_platform_executables trpe ON trpe.table_release_id = tr.id
-         WHERE trpe.normalized_executable = ?1
-           AND trpe.platform_id = ?2
-           AND tr.status = 'published'
-           AND tr.maintenance_policy = 'community'
-           AND NOT EXISTS (SELECT 1 FROM blocked_games bg WHERE bg.game_id = g.id)
-         ORDER BY tr.created_at DESC`,
-      ).bind(executable, platform)
-    : env.MODX_DB.prepare(
-        `${projection}
-         WHERE g.steamgriddb_id = ?1
-           AND EXISTS (
-             SELECT 1 FROM table_release_platform_executables trpe
-             WHERE trpe.table_release_id = tr.id AND trpe.platform_id = ?2
-           )
-           AND tr.status = 'published'
-           AND tr.maintenance_policy = 'community'
-           AND NOT EXISTS (SELECT 1 FROM blocked_games bg WHERE bg.game_id = g.id)
-         ORDER BY tr.created_at DESC`,
-      ).bind(steamGridDbId, platform);
+  const statement = env.MODX_DB.prepare(
+    `${projection}
+     JOIN table_release_platform_executables trpe ON trpe.table_release_id = tr.id
+     WHERE trpe.normalized_executable = ?1
+       AND trpe.platform_id = ?2
+       AND tr.status = 'published'
+       AND tr.maintenance_policy = 'community'
+       AND NOT EXISTS (SELECT 1 FROM blocked_games bg WHERE bg.game_id = g.id)
+     ORDER BY tr.created_at DESC`,
+  ).bind(executable, platform);
   const { results } = await statement.all();
   const metadataByRelease = new Map(results.map((table) => [table.id, { supportedPlatforms: [], executables: {}, services: [] }]));
   for (let offset = 0; offset < results.length; offset += 50) {
@@ -411,28 +350,230 @@ async function downloadTable(id, env) {
   });
 }
 
+async function findEmulatorCheats(gameId, url, env) {
+  if (!validEmulatorGameId(gameId)) throw new HttpError(400, "A valid emulator game ID is required");
+  const repositoryCheats = await listRepositoryEmulatorCheats(gameId, env);
+  const { results } = await env.MODX_DB.prepare(
+    `SELECT id, game_id AS gameId, title, platform, emulator, version,
+            original_filename AS filename, sha256, file_size AS fileSize,
+            cheat_count AS cheatCount, created_at AS createdAt
+     FROM emulator_cheat_releases
+     WHERE game_id = ?1 AND status = 'published'
+     ORDER BY created_at DESC`,
+  ).bind(gameId).all();
+  const cheats = new Map(results.map((cheat) => [cheat.id, cheat]));
+  for (const cheat of repositoryCheats) if (!cheats.has(cheat.id)) cheats.set(cheat.id, cheat);
+  return json({
+    category: "emulators",
+    gameId,
+    cheats: [...cheats.values()].map((cheat) => ({
+      ...cheat,
+      downloadUrl: `${url.origin}${url.pathname.replace(/\/emulators\/.+$/, "")}/emulators/${encodeURIComponent(cheat.id)}/download`,
+    })),
+  });
+}
+
+async function listRepositoryEmulatorCheats(gameId, env) {
+  requireGitHubConfiguration(env);
+  const folder = `emulators/${gameId}`;
+  const response = await fetch(`${githubContentsUrl(env, folder)}?ref=${encodeURIComponent(env.GITHUB_BRANCH || "main")}`, {
+    headers: githubHeaders(env),
+    signal: AbortSignal.timeout(15000),
+  });
+  if (response.status === 404) {
+    await hideRemovedRepositoryEmulatorCheats(gameId, env);
+    return [];
+  }
+  if (!response.ok) {
+    console.error("GitHub emulator catalogue lookup failed", { status: response.status, gameId });
+    throw new HttpError(502, "The emulator cheat catalogue is temporarily unavailable");
+  }
+  const files = await response.json();
+  if (!Array.isArray(files)) throw new HttpError(502, "The emulator cheat catalogue could not be read");
+  const cheats = [];
+  for (const file of files) {
+    if (file.type !== "file" || !file.name?.endsWith(".json") || !file.download_url
+      || !/^[a-f0-9-]{36}\.json$/i.test(file.name) || file.size < 1 || file.size > 2 * 1024 * 1024) continue;
+    try {
+      const source = await fetch(file.download_url, { signal: AbortSignal.timeout(15000) });
+      if (!source.ok) continue;
+      const bytes = await source.arrayBuffer();
+      if (!bytes.byteLength || bytes.byteLength > 2 * 1024 * 1024) continue;
+      const text = new TextDecoder().decode(bytes);
+      const catalog = JSON.parse(text);
+      if (!validEmulatorCatalog(catalog, gameId)) continue;
+      const id = file.name.slice(0, -5).toLowerCase();
+      const cheat = {
+        id,
+        gameId,
+        title: cleanText(catalog.game.title, 160),
+        platform: cleanText(catalog.game.platform, 40),
+        emulator: cleanText(catalog.emulator, 80),
+        version: cleanText(catalog.version, 60) || cleanText(catalog.game.version, 60) || "Community release",
+        filename: safeFilename(file.name),
+        sha256: toHex(await crypto.subtle.digest("SHA-256", bytes)),
+        fileSize: bytes.byteLength,
+        cheatCount: catalog.cheats.length,
+        contributorName: cleanText(catalog.contributor, 100) || null,
+        createdAt: file.updated_at || null,
+      };
+      await indexRepositoryEmulatorCheat(cheat, file, gameId, env);
+      cheats.push(cheat);
+    } catch (error) {
+      console.warn("Skipping invalid repository emulator cheat file", { gameId, filename: file.name, message: error.message });
+    }
+  }
+  const activePaths = cheats.map((cheat) => `emulators/${gameId}/${cheat.id}.json`);
+  await hideRemovedRepositoryEmulatorCheats(gameId, env, activePaths);
+  return cheats;
+}
+
+function validEmulatorCatalog(catalog, expectedGameId) {
+  const game = catalog?.game;
+  return catalog?.schemaVersion === 1
+    && catalog?.offlineOnly === true
+    && cleanText(game?.id, 80) === expectedGameId
+    && Boolean(cleanText(game?.title, 160))
+    && Boolean(cleanText(game?.platform, 40))
+    && Boolean(cleanText(catalog?.emulator, 80))
+    && Array.isArray(catalog?.cheats) && catalog.cheats.length > 0 && catalog.cheats.length <= 500
+    && catalog.cheats.every((cheat) => Boolean(cleanText(cheat?.id, 80))
+      && Boolean(cleanText(cheat?.name, 160)) && Array.isArray(cheat?.codes));
+}
+
+async function indexRepositoryEmulatorCheat(cheat, file, gameId, env) {
+  await env.MODX_DB.prepare(
+    `INSERT INTO emulator_cheat_releases
+     (id, game_id, title, platform, emulator, version, original_filename, github_path,
+      github_sha, github_download_url, sha256, file_size, cheat_count, contributor_name,
+      uploader_abuse_key, status)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 'repository', 'published')
+     ON CONFLICT(id) DO UPDATE SET
+      game_id = excluded.game_id, title = excluded.title, platform = excluded.platform,
+      emulator = excluded.emulator, version = excluded.version, original_filename = excluded.original_filename,
+      github_path = excluded.github_path, github_sha = excluded.github_sha,
+      github_download_url = excluded.github_download_url, sha256 = excluded.sha256,
+      file_size = excluded.file_size, cheat_count = excluded.cheat_count,
+      contributor_name = excluded.contributor_name, status = 'published'`,
+  ).bind(cheat.id, gameId, cheat.title, cheat.platform, cheat.emulator, cheat.version, cheat.filename,
+    `emulators/${gameId}/${file.name}`, file.sha, file.download_url, cheat.sha256, cheat.fileSize,
+    cheat.cheatCount, cheat.contributorName).run();
+}
+
+async function hideRemovedRepositoryEmulatorCheats(gameId, env, activePaths = []) {
+  const statement = activePaths.length
+    ? env.MODX_DB.prepare(
+        `UPDATE emulator_cheat_releases SET status = 'taken_down'
+         WHERE game_id = ?1 AND uploader_abuse_key = 'repository' AND status = 'published'
+           AND github_path NOT IN (${activePaths.map((_, index) => `?${index + 2}`).join(",")})`,
+      ).bind(gameId, ...activePaths)
+    : env.MODX_DB.prepare(
+        `UPDATE emulator_cheat_releases SET status = 'taken_down'
+         WHERE game_id = ?1 AND uploader_abuse_key = 'repository' AND status = 'published'`,
+      ).bind(gameId);
+  await statement.run();
+}
+
+async function downloadEmulatorCheat(id, env) {
+  if (!/^[a-f0-9-]{36}$/i.test(id)) throw new HttpError(400, "A valid emulator cheat ID is required");
+  const record = await env.MODX_DB.prepare(
+    `SELECT github_download_url AS downloadUrl, original_filename AS filename
+     FROM emulator_cheat_releases WHERE id = ?1 AND status = 'published'`,
+  ).bind(id).first();
+  if (!record) throw new HttpError(404, "Emulator cheat not found");
+  return streamEmulatorCheat(record.downloadUrl, record.filename);
+}
+
+async function streamEmulatorCheat(downloadUrl, filename) {
+  const source = await fetch(downloadUrl, { signal: AbortSignal.timeout(15000) });
+  if (!source.ok || !source.body) throw new HttpError(502, "The emulator cheat file is temporarily unavailable");
+  return new Response(source.body, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Disposition": `attachment; filename="${safeFilename(filename)}"`,
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
+async function submitEmulatorCheat(request, env) {
+  const form = await request.formData();
+  if (String(form.get("offlineOnlyConfirmed")).toLowerCase() !== "true") {
+    throw new HttpError(400, "Confirm that this cheat is for offline or single-player use only.");
+  }
+  const uploaderAbuseKey = cleanAbuseKey(form.get("uploaderAbuseKey"));
+  if (!uploaderAbuseKey) throw new HttpError(400, "Uploader abuse protection is missing.");
+  const blocked = await env.MODX_DB.prepare("SELECT 1 AS blocked FROM abuse_blocks WHERE uploader_abuse_key = ?1")
+    .bind(uploaderAbuseKey).first();
+  if (blocked) throw new HttpError(403, "This account cannot publish emulator cheats.");
+  const file = form.get("file");
+  if (!(file instanceof File) || !file.name.toLowerCase().endsWith(".json")) throw new HttpError(400, "Upload a JSON emulator cheat file.");
+  if (!file.size || file.size > 2 * 1024 * 1024) throw new HttpError(400, "The JSON cheat file must be from 1 byte to 2 MB.");
+  const bytes = await file.arrayBuffer();
+  let catalog;
+  try { catalog = JSON.parse(new TextDecoder().decode(bytes)); }
+  catch { throw new HttpError(400, "The uploaded cheat file is not valid JSON."); }
+  const game = catalog?.game;
+  const gameId = cleanText(game?.id, 80);
+  if (!validEmulatorGameId(gameId) || cleanText(form.get("gameId"), 80) !== gameId) {
+    throw new HttpError(400, "The uploaded file's game ID must match its selected emulator game ID.");
+  }
+  if (catalog.schemaVersion !== 1 || !cleanText(game?.title, 160) || !cleanText(game?.platform, 40) || !cleanText(catalog.emulator, 80)) {
+    throw new HttpError(400, "The JSON file must include schemaVersion 1, game title, platform, and emulator.");
+  }
+  if (!Array.isArray(catalog.cheats) || !catalog.cheats.length || catalog.cheats.length > 500 || catalog.cheats.some((cheat) => !cleanText(cheat?.id, 80) || !cleanText(cheat?.name, 160) || !Array.isArray(cheat?.codes))) {
+    throw new HttpError(400, "The JSON file must contain named cheats with code entries.");
+  }
+  const uploaderTitle = cleanText(form.get("contributorName"), 100) || null;
+  const version = cleanText(form.get("version"), 60) || cleanText(game.version, 60) || "Community release";
+  const filename = safeFilename(file.name);
+  const id = crypto.randomUUID();
+  const githubPath = `emulators/${gameId}/${id}.json`;
+  const sha256 = toHex(await crypto.subtle.digest("SHA-256", bytes));
+  const githubFile = await createGitHubFile(env, { path: githubPath, bytes, message: `Add emulator cheat catalog for ${gameId} (${version})` });
+  try {
+    await env.MODX_DB.prepare(
+      `INSERT INTO emulator_cheat_releases
+       (id, game_id, title, platform, emulator, version, original_filename, github_path,
+        github_sha, github_download_url, sha256, file_size, cheat_count, contributor_name,
+        uploader_abuse_key, status)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 'published')`,
+    ).bind(id, gameId, cleanText(game.title, 160), cleanText(game.platform, 40), cleanText(catalog.emulator, 80), version,
+      filename, githubPath, githubFile.sha, githubFile.downloadUrl, sha256, file.size, catalog.cheats.length,
+      uploaderTitle, uploaderAbuseKey).run();
+  } catch (error) {
+    await deleteGitHubFile(env, githubPath, githubFile.sha, `Rollback failed emulator catalog ${id}`);
+    throw error;
+  }
+  return json({ id, gameId, version, sha256, fileSize: file.size, cheatCount: catalog.cheats.length, status: "published" }, 201);
+}
+
+function validEmulatorGameId(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= 80
+    && /^[a-z0-9][a-z0-9._-]*$/.test(value);
+}
+
 async function createGame(request, env) {
   const body = await readJson(request);
   const title = cleanText(body.title, 160);
   if (!title) throw new HttpError(400, "title is required");
-  const steamGridDbId = Number.isInteger(body.steamGridDbId) ? body.steamGridDbId : null;
-  const artworkUrl = validArtworkUrl(body.artworkUrl);
   const executables = uniqueExecutables(body.executables);
   if (!executables.length) throw new HttpError(400, "At least one game executable is required");
 
   const gameId = crypto.randomUUID();
   const statements = [
     env.MODX_DB.prepare(
-      `INSERT INTO games (id, title, normalized_title, steamgriddb_id, artwork_url)
-       VALUES (?1, ?2, ?3, ?4, ?5)`,
-    ).bind(gameId, title, normalize(title), steamGridDbId, artworkUrl),
+      `INSERT INTO games (id, title, normalized_title) VALUES (?1, ?2, ?3)`,
+    ).bind(gameId, title, normalize(title)),
     ...executables.map((executable) => env.MODX_DB.prepare(
       `INSERT INTO game_executables
        (id, game_id, executable_name, normalized_executable) VALUES (?1, ?2, ?3, ?4)`,
     ).bind(crypto.randomUUID(), gameId, executable, normalizeExecutable(executable))),
   ];
   await env.MODX_DB.batch(statements);
-  return json({ id: gameId, title, steamGridDbId, artworkUrl, executables }, 201);
+  return json({ id: gameId, title, executables }, 201);
 }
 
 async function uploadTable(request, env) {
@@ -467,7 +608,6 @@ async function submitCommunityTable(request, env) {
   form.set("futureServiceSupport", String(updatePolicy.futureServiceSupport));
   form.set("maintenancePolicy", updatePolicy.maintenancePolicy);
   form.delete("gameTitle");
-  form.delete("artworkUrl");
   form.delete("executable");
   form.delete("executableIds");
   form.delete("version");
@@ -495,8 +635,7 @@ async function ensureCommunityGame(env, title, executableName) {
   const statements = [];
   if (!game) {
     statements.push(env.MODX_DB.prepare(
-      `INSERT INTO games (id, title, normalized_title, steamgriddb_id, artwork_url)
-       VALUES (?1, ?2, ?3, NULL, NULL)`,
+      `INSERT INTO games (id, title, normalized_title) VALUES (?1, ?2, ?3)`,
     ).bind(gameId, title, normalizedTitle));
   } else {
     statements.push(env.MODX_DB.prepare(
@@ -676,6 +815,157 @@ async function createGitHubFile(env, { path, bytes, message }) {
   const downloadUrl = payload.content?.download_url || rawGitHubUrl(env, path);
   if (!sha) throw new HttpError(502, "GitHub did not return the uploaded file details");
   return { sha, downloadUrl };
+}
+
+async function submitCatalogueContribution(request, env) {
+  requireGitHubConfiguration(env);
+  const body = await readJson(request);
+  const category = body.category;
+  const gameName = cleanContributionText(body.gameName, 160);
+  const requestedGameId = String(body.gameId || "").trim().toLowerCase();
+  const notes = cleanContributionText(body.notes, 2000);
+  if (!["pc", "emulators", "official_pc_port", "unofficial_pc_port", "nxe", "ps5"].includes(category)) throw new HttpError(400, "Choose a supported ModX category.");
+  if (!gameName) throw new HttpError(400, "Enter the game name.");
+  const gameId = category === "emulators" ? requestedGameId : slugContributionGameId(gameName);
+  if (category === "emulators" && !/^[a-z0-9][a-z0-9._-]{0,79}$/.test(gameId)) throw new HttpError(400, "The emulator game ID is invalid.");
+
+  const contributor = body.contributor && typeof body.contributor === "object" ? body.contributor : {};
+  const login = typeof contributor.login === "string" && /^[A-Za-z0-9-]{1,39}$/.test(contributor.login) ? contributor.login : "unknown";
+  const contribution = {
+    schemaVersion: 1,
+    category,
+    gameId,
+    gameName,
+    submittedBy: { githubId: Number.isSafeInteger(contributor.id) ? contributor.id : null, githubLogin: login },
+    submittedAt: new Date().toISOString(),
+    reviewStatus: "pending",
+    notes,
+  };
+
+  if (category === "pc" || category === "official_pc_port" || category === "unofficial_pc_port") {
+    const services = contributionTextList(body.services, 100, 12);
+    if (category !== "unofficial_pc_port" && !services.length) throw new HttpError(400, "Enter at least one supported PC gaming service.");
+    contribution.services = services;
+    if (category === "unofficial_pc_port") {
+      const unofficialPortSource = cleanContributionText(body.unofficialPortSource, 240);
+      if (!unofficialPortSource) throw new HttpError(400, "Enter the unofficial port project or source.");
+      contribution.unofficialPortSource = unofficialPortSource;
+    }
+  } else if (category === "emulators") {
+    const consolePlatformValues = Array.isArray(body.consolePlatforms) ? body.consolePlatforms : [body.consolePlatform];
+    const consolePlatforms = contributionTextList(consolePlatformValues, 80, 12);
+    const emulators = Array.isArray(body.emulators)
+      ? [...new Set(body.emulators.map((item) => cleanContributionText(item, 80)).filter(Boolean))].slice(0, 8)
+      : [];
+    if (!consolePlatforms.length || !emulators.length) throw new HttpError(400, "Enter at least one console platform and emulator.");
+    contribution.consolePlatforms = consolePlatforms;
+    contribution.consolePlatform = consolePlatforms[0];
+    contribution.emulators = emulators;
+  } else if (category === "nxe") {
+    const targets = contributionTextList(body.nxeTargets, 80, 12);
+    const nxeEmulators = contributionTextList(body.nxeEmulators, 100, 12);
+    if (!targets.length || !nxeEmulators.length) throw new HttpError(400, "Enter at least one Xbox platform and emulator for NXE.");
+    contribution.targets = targets;
+    contribution.nxeTargets = targets;
+    contribution.nxeEmulators = nxeEmulators;
+  } else {
+    const ps5ContentType = body.ps5ContentType;
+    const ps5GameVersion = cleanContributionText(body.ps5GameVersion, 100);
+    if (!["cheats", "mods", "cheats_and_mods"].includes(ps5ContentType)) throw new HttpError(400, "Choose PS5 cheats, mods, or both.");
+    if (!ps5GameVersion) throw new HttpError(400, "Enter the supported PS5 game version or build.");
+    contribution.ps5ContentType = ps5ContentType;
+    contribution.ps5GameVersion = ps5GameVersion;
+  }
+
+  const base = env.GITHUB_BRANCH || "main";
+  const uuid = crypto.randomUUID();
+  const branch = `web-contribution/${category}/${uuid}`;
+  const filePath = `submissions/${category}/${gameId}-${uuid}.json`;
+  const apiRoot = `https://api.github.com/repos/${encodeURIComponent(env.GITHUB_OWNER)}/${encodeURIComponent(env.GITHUB_REPO)}`;
+  const baseRefResponse = await fetch(`${apiRoot}/git/ref/heads/${encodeURIComponent(base)}`, { headers: githubHeaders(env) });
+  const baseRef = await baseRefResponse.json().catch(() => ({}));
+  if (!baseRefResponse.ok || !baseRef.object?.sha) throw new HttpError(502, "GitHub could not read the ModX base branch.");
+
+  const refResponse = await fetch(`${apiRoot}/git/refs`, {
+    method: "POST", headers: githubHeaders(env),
+    body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: baseRef.object.sha }),
+  });
+  if (!refResponse.ok) {
+    const error = await refResponse.json().catch(() => ({}));
+    console.error("GitHub contribution branch creation failed", { status: refResponse.status, message: error.message });
+    throw new HttpError(502, "GitHub could not create a review branch.");
+  }
+
+  const contentsResponse = await fetch(`${apiRoot}/contents/${filePath.split("/").map(encodeURIComponent).join("/")}`, {
+    method: "PUT", headers: githubHeaders(env),
+    body: JSON.stringify({
+      message: `Add ${category} game contribution: ${gameName}`,
+      content: arrayBufferToBase64(new TextEncoder().encode(`${JSON.stringify(contribution, null, 2)}\n`)),
+      branch,
+    }),
+  });
+  if (!contentsResponse.ok) {
+    const error = await contentsResponse.json().catch(() => ({}));
+    await deleteGitHubBranch(apiRoot, branch, env);
+    console.error("GitHub contribution file creation failed", { status: contentsResponse.status, message: error.message });
+    throw new HttpError(502, "GitHub could not save the contribution file.");
+  }
+
+  const pullResponse = await fetch(`${apiRoot}/pulls`, {
+    method: "POST", headers: githubHeaders(env),
+    body: JSON.stringify({
+      title: `Add ${category} game entry: ${gameName}`,
+      head: branch,
+      base,
+      body: [
+        `## ModX ${category} catalogue contribution`,
+        "",
+        `- **Game:** ${gameName}`,
+        `- **Game ID:** \`${gameId}\``,
+        `- **Contributor:** @${login}`,
+        "",
+        "This submission is metadata for review. It does not publish a cheat or modify the live catalogue automatically.",
+        "",
+        `Submitted from Vortex Prime. File: \`${filePath}\``,
+      ].join("\n"),
+    }),
+  });
+  const pull = await pullResponse.json().catch(() => ({}));
+  if (!pullResponse.ok || !pull.html_url) {
+    await deleteGitHubBranch(apiRoot, branch, env);
+    console.error("GitHub contribution pull request failed", { status: pullResponse.status, message: pull.message });
+    throw new HttpError(502, "GitHub could not open the contribution pull request.");
+  }
+  return json({ pullRequestUrl: pull.html_url, pullRequestNumber: pull.number, branch, filePath }, 201);
+}
+
+async function deleteGitHubBranch(apiRoot, branch, env) {
+  const response = await fetch(`${apiRoot}/git/refs/heads/${branch.split("/").map(encodeURIComponent).join("/")}`, {
+    method: "DELETE", headers: githubHeaders(env),
+  });
+  if (!response.ok && response.status !== 404) console.error("GitHub contribution branch cleanup failed", { status: response.status });
+}
+
+function cleanContributionText(value, maxLength) {
+  return typeof value === "string" ? value.trim().slice(0, maxLength) : "";
+}
+
+function slugContributionGameId(value) {
+  const slug = value.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-").replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, "")
+    .slice(0, 80).replace(/[^a-z0-9]+$/g, "");
+  return slug || "game";
+}
+
+function contributionTextList(value, maxLength, limit) {
+  if (!Array.isArray(value)) return [];
+  const items = value.map((item) => cleanContributionText(item, maxLength)).filter(Boolean);
+  return [...new Map(items.map((item) => [item.toLocaleLowerCase(), item])).values()].slice(0, limit);
+}
+
+function contributionChoices(value, allowed, limit) {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter((item) => typeof item === "string" && allowed.has(item)))].slice(0, limit);
 }
 
 async function deleteGitHubFile(env, path, sha, message) {
@@ -1095,15 +1385,6 @@ function uniqueExecutables(value) {
 function parseIdList(value) {
   if (typeof value !== "string") return [];
   return [...new Set(value.split(",").map((item) => item.trim()).filter(Boolean))].slice(0, 20);
-}
-
-function validArtworkUrl(value) {
-  if (!value) return null;
-  try {
-    const url = new URL(value);
-    if (url.protocol !== "https:") throw new Error();
-    return url.toString().slice(0, 1000);
-  } catch { throw new HttpError(400, "artworkUrl must be a valid HTTPS URL"); }
 }
 
 function safeFilename(value) {

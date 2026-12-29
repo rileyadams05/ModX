@@ -1,0 +1,10 @@
+{
+  "gameId": "grand-theft-auto-v",
+  "name": "Grand Theft Auto V",
+  "identifiers": { "steam": "271590" },
+  "executables": ["GTA5.exe", "GTA5_Enhanced.exe"],
+  "support": { "state": "no_trainer", "reason": "trainer_not_available" },
+  "distributions": {},
+  "trainers": [],
+  "engine": null
+}

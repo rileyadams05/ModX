@@ -1,0 +1,18 @@
+{
+  "settings.general.title": "General",
+  "settings.general.description": "Configure general Mod X preferences.",
+  "settings.appearance.title": "Appearance",
+  "settings.appearance.description": "Choose how Mod X looks.",
+  "settings.appearance.theme": "Theme",
+  "settings.appearance.system": "System",
+  "settings.appearance.light": "Light",
+  "settings.appearance.dark": "Dark",
+  "settings.language.title": "Language & Region",
+  "settings.language.description": "Choose the language and regional format Mod X uses.",
+  "settings.language.label": "Language / Region",
+  "settings.language.system": "System default",
+  "settings.language.example": "Regional format example",
+  "settings.hidden.title": "Hidden Games from Library",
+  "settings.hidden.description": "Review and restore games you previously hid from the main library.",
+  "settings.hidden.count": "{count} hidden"
+}

@@ -1,0 +1,10 @@
+{
+  "gameId": "marvels-spider-man-2",
+  "name": "Marvel's Spider-Man 2",
+  "identifiers": { "steam": "2651280" },
+  "executables": ["Spider-Man2.exe"],
+  "support": { "state": "no_trainer", "reason": "trainer_not_available" },
+  "distributions": { "steam": { "supported": true, "reason": null } },
+  "trainers": [],
+  "engine": null
+}

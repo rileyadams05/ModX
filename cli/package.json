@@ -1,0 +1,12 @@
+{
+  "name": "modx-creator-cli",
+  "version": "0.1.0",
+  "type": "module",
+  "files": ["modx-cli.mjs", "README.md"],
+  "bin": {
+    "modx": "./modx-cli.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

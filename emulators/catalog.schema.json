@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/rileyadams05/ModX/blob/main/emulators/catalog.schema.json",
+  "title": "Mod X emulator cheat catalog",
+  "type": "object",
+  "required": ["schemaVersion", "offlineOnly", "game", "emulator", "cheats"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "offlineOnly": { "const": true },
+    "game": {
+      "type": "object",
+      "required": ["id", "title", "platform"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,79}$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "platform": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "version": { "type": "string", "maxLength": 60 }
+      },
+      "additionalProperties": true
+    },
+    "emulator": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "version": { "type": "string", "maxLength": 60 },
+    "title": { "type": "string", "maxLength": 160 },
+    "contributor": { "type": "string", "maxLength": 100 },
+    "cheats": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 500,
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "codes"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "maxLength": 80 },
+          "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+          "codes": { "type": "array" }
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": true
+}
